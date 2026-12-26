@@ -65,6 +65,7 @@ DrawEngineGLES::~DrawEngineGLES() {
 }
 
 void DrawEngineGLES::DeviceLost() {
+	remaster_.DeviceLost();
 	DestroyDeviceObjects();
 	draw_ = nullptr;
 	render_ = nullptr;
@@ -253,6 +254,9 @@ void DrawEngineGLES::Flush() {
 		return;
 	}
 
+	// May switch render targets to run the post effects, so this goes before anything is bound.
+	remaster_.OnFlush(draw_, framebufferManager_);
+
 	GEPrimitiveType prim = prevPrim_;
 
 	bool useHWTransform = CanUseHardwareTransform(prim);
@@ -352,6 +356,11 @@ void DrawEngineGLES::Flush() {
 		ApplyDrawStateLate(false, 0);
 		
 		LinkedShader *program = shaderManager_->ApplyFragmentShader(vsid, vshader, pipelineState_, clipInfoFlags_, false);
+		if (program) {
+			float refl[4];
+			remaster_.ReflectionUniform(refl);
+			render_->SetUniformF(&program->u_remRefl, 4, refl);
+		}
 		if (!program) {
 			// Failed to link. No program is bound, so drawing would use whatever was bound before.
 			goto bail;
@@ -453,6 +462,11 @@ void DrawEngineGLES::Flush() {
 		ApplyDrawStateLate(result.setStencil, result.stencilValue);
 
 		LinkedShader *linked = shaderManager_->ApplyFragmentShader(vsid, vshader, pipelineState_, clipInfoFlags_, result.pixelMapped);
+		if (linked) {
+			float refl[4];
+			remaster_.ReflectionUniform(refl);
+			render_->SetUniformF(&linked->u_remRefl, 4, refl);
+		}
 		if (!linked) {
 			// Not much we can do here. Let's skip drawing.
 			goto bail;

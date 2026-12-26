@@ -338,6 +338,12 @@ public:
 	int iTexFiltering; // 1 = auto , 2 = nearest , 3 = linear , 4 = auto max quality
 	bool bSmart2DTexFiltering;
 
+	// Experimental remaster effects (OpenGL).
+	bool bRemasterAO;
+	bool bRemasterShadows;
+	bool bRemasterReflection;
+	bool bRemasterDOF;
+
 	// We'll carry over the old single layout into landscape for now.
 	DisplayLayoutConfig displayLayoutLandscape;
 	DisplayLayoutConfig displayLayoutPortrait;

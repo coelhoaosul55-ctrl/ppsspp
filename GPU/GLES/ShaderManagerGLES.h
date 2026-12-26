@@ -66,6 +66,7 @@ public:
 	int u_vpOffset;
 	int u_texenv;
 	int u_view;
+	GLint u_remRefl = -1;
 	int u_texmtx;
 	int u_world;
 	int u_mipBias;

@@ -122,6 +122,7 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	queries.push_back({ &u_NaN, "u_NaN" });
 
 	// Transform
+	queries.push_back({ &u_remRefl, "u_remRefl" });
 	queries.push_back({ &u_view, "u_view" });
 	queries.push_back({ &u_world, "u_world" });
 	queries.push_back({ &u_texmtx, "u_texmtx" });

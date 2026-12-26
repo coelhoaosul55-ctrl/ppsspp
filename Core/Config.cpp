@@ -982,6 +982,14 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::GRAPHICS, "Texture Filter").Choices(texFilteringNames, 1),
 	ConfigSetting("Smart2DTexFiltering", SETTING(g_Config, bSmart2DTexFiltering), false, CfgFlag::PER_GAME | CfgFlag::REPORT)
 		.Label(I18NCat::GRAPHICS, "Smart 2D texture filtering"),
+	ConfigSetting("RemasterAO", SETTING(g_Config, bRemasterAO), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Ambient occlusion"),
+	ConfigSetting("RemasterShadows", SETTING(g_Config, bRemasterShadows), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Contact shadows"),
+	ConfigSetting("RemasterReflection", SETTING(g_Config, bRemasterReflection), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Armor reflections"),
+	ConfigSetting("RemasterDOF", SETTING(g_Config, bRemasterDOF), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Distance blur"),
 	ConfigSetting("InternalResolution", SETTING(g_Config, iInternalResolution), &DefaultInternalResolution, CfgFlag::PER_GAME | CfgFlag::REPORT)
 		.Label(I18NCat::GRAPHICS, "Rendering Resolution").Choices(internalResolutionNames).OnChanged(&OnInternalResolutionChanged),
 	ConfigSetting("AndroidHwScale", SETTING(g_Config, iAndroidHwScale), 0, CfgFlag::DEFAULT)

@@ -41,6 +41,8 @@ struct TransformedVertex;
 struct DecVtxFormat;
 
 // Handles transform, lighting and drawing.
+#include "GPU/GLES/RemasterGLES.h"
+
 class DrawEngineGLES : public DrawEngineCommon {
 public:
 	DrawEngineGLES(Draw::DrawContext *draw);
@@ -103,6 +105,7 @@ private:
 	FramebufferManagerGLES *framebufferManager_ = nullptr;
 	FragmentTestCacheGLES *fragmentTestCache_ = nullptr;
 	Draw::DrawContext *draw_;
+	RemasterGLES remaster_;
 
 	// Need to preserve the scissor for use when clearing.
 	ViewportAndScissor vpAndScissor_{};

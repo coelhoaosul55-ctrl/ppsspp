@@ -377,6 +377,13 @@ void BuildGraphicsSettings(SettingsPage *page) {
 	page->Setting(&g_Config.iTexFiltering).Disabled(&g_Config.bSoftwareRendering);
 	page->Setting(&g_Config.bSmart2DTexFiltering).Disabled(&g_Config.bSoftwareRendering);
 
+	if (GetGPUBackend() == GPUBackend::OPENGL) {
+		page->Header("Remaster (experimental)");
+		for (bool *option : { &g_Config.bRemasterAO, &g_Config.bRemasterShadows, &g_Config.bRemasterReflection, &g_Config.bRemasterDOF }) {
+			page->Setting(option).Disabled(&g_Config.bSoftwareRendering);
+		}
+	}
+
 #if PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)
 	bool showCardboardSettings = deviceType != DEVICE_TYPE_VR;
 #else

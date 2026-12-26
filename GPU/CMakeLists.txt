@@ -9,6 +9,8 @@ list(APPEND GPUArch
 
 set(GPU_GLES
 	GLES/StencilBufferGLES.cpp
+	GLES/RemasterGLES.cpp
+	GLES/RemasterGLES.h
 	GLES/GPU_GLES.cpp
 	GLES/GPU_GLES.h
 	GLES/FragmentTestCacheGLES.cpp
