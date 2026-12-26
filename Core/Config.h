@@ -339,10 +339,12 @@ public:
 	bool bSmart2DTexFiltering;
 
 	// Experimental remaster effects (OpenGL).
-	bool bRemasterAO;
-	bool bRemasterShadows;
-	bool bRemasterReflection;
-	bool bRemasterDOF;
+	// Remaster effect strengths in percent, 0 is off.
+	int iRemasterAO;
+	int iRemasterShadows;
+	int iRemasterReflection;
+	int iRemasterDOF;
+	bool bRemasterCompare;  // Not saved: hides the effects while comparing in the panel.
 
 	// We'll carry over the old single layout into landscape for now.
 	DisplayLayoutConfig displayLayoutLandscape;

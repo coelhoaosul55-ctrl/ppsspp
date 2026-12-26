@@ -636,3 +636,54 @@ void PostProcScreen::OnCompleted(DialogResult result) {
 		}
 	}
 }
+
+void RemasterScreen::CreateViews() {
+	using namespace UI;
+
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+
+	g_Config.bRemasterCompare = false;
+
+	root_ = new AnchorLayout(new LayoutParams(FILL_PARENT, FILL_PARENT));
+	root_->SetExclusiveTouch(true);
+
+	const bool portrait = GetDeviceOrientation() == DeviceOrientation::Portrait;
+	ScrollView *scroll = new ScrollView(ORIENT_VERTICAL, portrait ?
+		new AnchorLayoutParams(FILL_PARENT, 340.0f, 0.f, NONE, 0.f, 0.f) :
+		new AnchorLayoutParams(360.0f, FILL_PARENT, NONE, 0.f, 0.f, 0.f));
+	LinearLayout *panel = new LinearLayout(ORIENT_VERTICAL);
+	panel->SetBG(Drawable(GetBackgroundColorWithAlpha(*screenManager()->getUIContext())));
+	scroll->Add(panel);
+	root_->Add(scroll);
+
+	panel->Add(new Choice(di->T("Back"), ImageID("I_CHEVRON_LEFT")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+
+	const struct {
+		const char *name;
+		int *value;
+	} effects[] = {
+		{ "Ambient occlusion", &g_Config.iRemasterAO },
+		{ "Contact shadows", &g_Config.iRemasterShadows },
+		{ "Armor reflections", &g_Config.iRemasterReflection },
+		{ "Distance blur", &g_Config.iRemasterDOF },
+	};
+	for (const auto &effect : effects) {
+		panel->Add(new TextView(gr->T(effect.name), new LinearLayoutParams(Margins(12, 10, 12, 0))));
+		Slider *slider = panel->Add(new Slider(effect.value, 0, 200, 5, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(6, 0))));
+		slider->SetShowPercent(true);
+	}
+
+	panel->Add(new CheckBox(&g_Config.bRemasterCompare, gr->T("Show original")));
+	panel->Add(new Choice(gr->T("Set all to 100%")))->OnClick.Add([](UI::EventParams &) {
+		g_Config.iRemasterAO = g_Config.iRemasterShadows = g_Config.iRemasterReflection = g_Config.iRemasterDOF = 100;
+	});
+	panel->Add(new Choice(gr->T("Turn all off")))->OnClick.Add([](UI::EventParams &) {
+		g_Config.iRemasterAO = g_Config.iRemasterShadows = g_Config.iRemasterReflection = g_Config.iRemasterDOF = 0;
+	});
+}
+
+void RemasterScreen::onFinish(DialogResult reason) {
+	g_Config.bRemasterCompare = false;
+	g_Config.Save("RemasterScreen::onFinish");
+}

@@ -827,7 +827,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 				WRITE(p, "    float up = dot(refl, u_remRefl.xyz);\n");
 				WRITE(p, "    vec3 env = mix(vec3(0.42, 0.45, 0.36), vec3(0.78, 0.84, 0.88), clamp(up / 0.55, 0.0, 1.0));\n");
 				WRITE(p, "    env = mix(env, vec3(0.30, 0.27, 0.14), clamp(-up / 0.4, 0.0, 1.0));\n");
-				WRITE(p, "    float fres = (0.28 + 0.72 * pow(1.0 - ndv, 3.0)) * u_remRefl.w;\n");
+				WRITE(p, "    float fres = min((0.28 + 0.72 * pow(1.0 - ndv, 3.0)) * u_remRefl.w, 1.0);\n");
 				WRITE(p, "    float glint = pow(max(up, 0.0), 12.0) * u_remRefl.w * 0.35;\n");
 				WRITE(p, "    %sv_color0.rgb = clamp(mix(%sv_color0.rgb, env, fres) + glint, 0.0, 1.0);\n", compat.vsOutPrefix, compat.vsOutPrefix);
 				WRITE(p, "  }\n");

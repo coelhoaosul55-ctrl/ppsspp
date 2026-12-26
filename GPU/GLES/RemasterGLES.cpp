@@ -1,3 +1,20 @@
+// Copyright (c) 2012- PPSSPP Project.
+
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, version 2.0 or later versions.
+
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License 2.0 for more details.
+
+// A copy of the GPL 2.0 should have been included with the program.
+// If not, see http://www.gnu.org/licenses/
+
+// Official git repository and contact information can be found at
+// https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
+
 #include <cmath>
 #include <cstddef>
 #include <string>
@@ -22,7 +39,7 @@ struct RemasterUB {
 	float vpz[4];    // viewport z center, z scale, render width, render height
 	float region[4]; // used part of the texture (u, v), texel size (u, v)
 	float sun[4];    // view-space direction to the sun
-	float flags[4];  // ao, shadows, distance blur
+	float flags[4];  // strength of ao, shadows, distance blur
 };
 
 const UniformBufferDesc remasterUBDesc{ sizeof(RemasterUB), {
@@ -83,7 +100,7 @@ void main() {
   float dist = max(-P.z, 0.5);
 
   float ao = 1.0;
-  if (u_flags.x > 0.5) {
+  if (u_flags.x > 0.0) {
     const float R = 1.5;
     float radius = clamp(R * abs(u_proj.x) * 0.5 * u_vpz.z / dist, 4.0, u_vpz.z * 0.05);
     float sum = 0.0;
@@ -99,7 +116,7 @@ void main() {
   }
 
   float lit = 1.0;
-  if (u_flags.y > 0.5 && dist < 35.0) {
+  if (u_flags.y > 0.0 && dist < 35.0) {
     vec3 start = P + N * (0.03 + dist * 0.002);
     for (int i = 0; i < 24; i++) {
       float t = (float(i) + noise) / 24.0;
@@ -140,12 +157,12 @@ void main() {
   vec4 color = texture(s_color, v_uv);
   float d = rawDepth(v_uv);
   vec3 rgb = color.rgb;
-  if (u_flags.z > 0.5) {
+  if (u_flags.z > 0.0) {
     float f = blurAmount(d);
     if (f > 0.02) {
       vec3 sum = rgb;
       float total = 1.0;
-      float radius = f * u_vpz.w / 170.0;
+      float radius = f * u_flags.z * u_vpz.w / 170.0;
       for (int k = 0; k < 12; k++) {
         float a = float(k) * 2.399963;
         vec2 uv = clamp(v_uv + vec2(cos(a), sin(a)) * radius * sqrt((float(k) + 0.5) / 12.0) * u_region.zw,
@@ -158,7 +175,7 @@ void main() {
       rgb = sum / total;
     }
   }
-  if (!isSky(d) && (u_flags.x > 0.5 || u_flags.y > 0.5)) {
+  if (!isSky(d) && (u_flags.x > 0.0 || u_flags.y > 0.0)) {
     float z = viewZ(d);
     vec2 sum = vec2(0.0);
     float total = 0.0;
@@ -173,7 +190,9 @@ void main() {
     sum /= total;
     // Far away the scene is mostly fog, which should not get darker.
     float nearness = clamp(1.0 - (-z - 40.0) / 80.0, 0.0, 1.0);
-    rgb *= mix(1.0, sum.x * mix(0.72, 1.0, sum.y), nearness);
+    float ao = max(1.0 - (1.0 - sum.x) * u_flags.x, 0.0);
+    float shadow = max(1.0 - 0.28 * (1.0 - sum.y) * u_flags.y, 0.0);
+    rgb *= mix(1.0, ao * shadow, nearness);
   }
   fragColor = vec4(rgb, color.a);
 }
@@ -254,7 +273,7 @@ void RemasterGLES::DeviceLost() {
 void RemasterGLES::ReflectionUniform(float out[4]) const {
 	out[0] = out[1] = out[2] = out[3] = 0.0f;
 	// Characters and vehicles: lit, indexed models that the game has already placed in camera space.
-	if (!g_Config.bRemasterReflection || gstate.isModeThrough() || !gstate.isLightingEnabled())
+	if (g_Config.iRemasterReflection <= 0 || g_Config.bRemasterCompare || gstate.isModeThrough() || !gstate.isLightingEnabled())
 		return;
 	if (!(gstate.vertType & GE_VTYPE_IDX_MASK) || !IsIdentityView(gstate.viewMatrix))
 		return;
@@ -262,11 +281,12 @@ void RemasterGLES::ReflectionUniform(float out[4]) const {
 	out[0] = -view_[3];
 	out[1] = -view_[4];
 	out[2] = -view_[5];
-	out[3] = 0.6f;
+	out[3] = 0.6f * g_Config.iRemasterReflection * 0.01f;
 }
 
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
-	const bool enabled = g_Config.bRemasterAO || g_Config.bRemasterShadows || g_Config.bRemasterDOF || g_Config.bRemasterReflection;
+	const bool screenEffects = g_Config.iRemasterAO > 0 || g_Config.iRemasterShadows > 0 || g_Config.iRemasterDOF > 0;
+	const bool enabled = screenEffects || g_Config.iRemasterReflection > 0;
 	if (!enabled || gstate.isModeClear())
 		return;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
@@ -286,7 +306,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	}
 	// First 2D draw over the finished scene: the HUD starts here.
 	if (sceneDraws_ >= MIN_SCENE_DRAWS) {
-		if (g_Config.bRemasterAO || g_Config.bRemasterShadows || g_Config.bRemasterDOF)
+		if (screenEffects && !g_Config.bRemasterCompare)
 			Apply(draw, fbman);
 		sceneDraws_ = 0;
 	}
@@ -334,9 +354,9 @@ bool RemasterGLES::Apply(Draw::DrawContext *draw, FramebufferManagerCommon *fbma
 	const float world[3] = { -0.473f, -0.743f, -0.473f };
 	for (int i = 0; i < 3; i++)
 		ub.sun[i] = world[0] * view_[i] + world[1] * view_[3 + i] + world[2] * view_[6 + i];
-	ub.flags[0] = g_Config.bRemasterAO ? 1.0f : 0.0f;
-	ub.flags[1] = g_Config.bRemasterShadows ? 1.0f : 0.0f;
-	ub.flags[2] = g_Config.bRemasterDOF ? 1.0f : 0.0f;
+	ub.flags[0] = g_Config.iRemasterAO * 0.01f;
+	ub.flags[1] = g_Config.iRemasterShadows * 0.01f;
+	ub.flags[2] = g_Config.iRemasterDOF * 0.01f;
 
 	// One triangle covering the used part of the buffer.
 	static const float triangle[] = {

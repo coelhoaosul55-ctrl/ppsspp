@@ -1740,7 +1740,7 @@ void EmuScreen::HandleFlip() {
 }
 
 bool EmuScreen::ShouldRunEmulation(ScreenRenderMode mode) const {
-	if (!(mode & ScreenRenderMode::TOP) && !ShouldRunBehind() && strcmp(screenManager()->topScreen()->tag(), "DevMenu") != 0) {
+	if (!(mode & ScreenRenderMode::TOP) && !ShouldRunBehind() && strcmp(screenManager()->topScreen()->tag(), "DevMenu") != 0 && strcmp(screenManager()->topScreen()->tag(), "Remaster") != 0) {
 		return false;
 	}
 	return true;
