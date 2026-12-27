@@ -267,12 +267,12 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 		// The ring of trees at the horizon and the water do not cast shadows.
 		if (Contains(texture, { "treeskirt", "water" }))
 			continue;
-		const bool foliage = Contains(texture, { "bark", "burnt_tree", "leaves", "treebillboard", "bush", "plants" });
-		const bool solid = Contains(texture, { "grass", "rock", "bldg", "steps", "stone", "floor", "wall", "bridge",
-			"aquaduct", "temple", "console", "crate", "girder", "pipe", "icc", "vat", "hanger", "sidestair" });
+		// Only these have real holes. Elsewhere the alpha channel marks glowing or glossy texels of solid surfaces.
+		const bool cutout = Contains(texture, { "bark", "burnt_tree", "leaves", "treebillboard", "bush", "plants",
+			"window", "glass", "grate", "fence", "rails", "honeycomb" });
 		const auto found = textureByName.find(texture);
 		const int textureIndex = found == textureByName.end() ? -1 : found->second;
-		const bool alphaTest = textureIndex >= 0 && (foliage || !solid);
+		const bool alphaTest = textureIndex >= 0 && cutout;
 		const auto key = std::make_pair(alphaTest ? textureIndex : -1, alphaTest);
 		if (!batchByKey.count(key)) {
 			batchByKey[key] = map->batches.size();

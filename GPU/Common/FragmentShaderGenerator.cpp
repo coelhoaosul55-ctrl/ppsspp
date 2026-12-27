@@ -949,6 +949,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 		if (compat.shaderLanguage == GLSL_3xx) {
 			// Surface relief taken from the texture's brightness, and lights from shots and explosions.
 			const bool relief = doTexture && shaderDepalMode == ShaderDepalMode::OFF && !arrayTexture && !texture3D && !doTextureProjection;
+			WRITE(p, "  vec3 glow = vec3(0.0);\n");
 			WRITE(p, "  if (u_remExtra.z > 0.0) {\n");
 			WRITE(p, "    highp vec3 dpx = dFdx(v_remView);\n");
 			WRITE(p, "    highp vec3 dpy = dFdy(v_remView);\n");
@@ -969,15 +970,14 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 				WRITE(p, "      v.rgb *= clamp(1.0 + 0.9 * (dot(bumped, u_remViewSun.xyz) - dot(n, u_remViewSun.xyz)), 0.4, 1.8);\n");
 				WRITE(p, "    }\n");
 			}
-			WRITE(p, "    vec3 glow = vec3(0.0);\n");
 			WRITE(p, "    for (int i = 0; i < int(u_remExtra.y); i++) {\n");
 			WRITE(p, "      highp vec3 to = u_remLightPos[i].xyz - v_remView;\n");
 			WRITE(p, "      highp float d = max(length(to), 0.001);\n");
 			WRITE(p, "      float fall = clamp(1.0 - d / u_remLightPos[i].w, 0.0, 1.0);\n");
 			WRITE(p, "      glow += u_remLightCol[i].rgb * fall * fall * (0.3 + 0.7 * max(dot(bumped, to / d), 0.0));\n");
 			WRITE(p, "    }\n");
-			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + 1.5 * glow) + 0.08 * glow, 1.0);\n");
 			WRITE(p, "  }\n");
+			WRITE(p, "  vec3 unshaded = v.rgb;\n");
 			WRITE(p, "  if (u_remLook.w > 0.0) {\n");
 			WRITE(p, "    highp vec3 c = v_remShadow.xyz;\n");
 			WRITE(p, "    float lit = 1.0;\n");
@@ -1008,7 +1008,13 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      }\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "    v.rgb *= mix(vec3(1.0), dark, shade * near);\n");
-			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + u_remSun.y * clamp(v_remShadow.w, 0.0, 1.0) * mix(1.0, lit, near) * warm), 1.0);\n");
+			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + u_remSun.y * sqrt(clamp(v_remShadow.w, 0.0, 1.0)) * mix(1.0, lit, near) * warm), 1.0);\n");
+			WRITE(p, "  }\n");
+			// Lights go on after the sun: they wash out the shadow they fall in, then brighten.
+			WRITE(p, "  if (u_remExtra.y > 0.0) {\n");
+			WRITE(p, "    float reach = clamp(2.0 * max(glow.r, max(glow.g, glow.b)), 0.0, 1.0);\n");
+			WRITE(p, "    v.rgb = mix(v.rgb, max(v.rgb, unshaded), reach);\n");
+			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + 1.5 * glow) + 0.08 * glow, 1.0);\n");
 			WRITE(p, "  }\n");
 		}
 
