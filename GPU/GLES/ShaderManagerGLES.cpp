@@ -123,6 +123,11 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 
 	// Transform
 	queries.push_back({ &u_remRefl, "u_remRefl" });
+	queries.push_back({ &u_remShadowMat, "u_remShadowMat" });
+	queries.push_back({ &u_remSunDir, "u_remSunDir" });
+	queries.push_back({ &u_remSun, "u_remSun" });
+	queries.push_back({ &u_remLook, "u_remLook" });
+	queries.push_back({ &u_remShadowMap, "u_remShadowMap" });
 	queries.push_back({ &u_view, "u_view" });
 	queries.push_back({ &u_world, "u_world" });
 	queries.push_back({ &u_texmtx, "u_texmtx" });
@@ -165,11 +170,12 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	availableUniforms = vs->GetUniformMask() | fs->GetUniformMask();
 
 	std::vector<GLRProgram::Initializer> initialize;
-	initialize.reserve(4);
+	initialize.reserve(5);
 	initialize.push_back({ &u_tex,          0, TEX_SLOT_PSP_TEXTURE });
 	initialize.push_back({ &u_fbotex,       0, TEX_SLOT_SHADERBLEND_SRC });
 	initialize.push_back({ &u_testtex,      0, TEX_SLOT_ALPHATEST });
 	initialize.push_back({ &u_pal,          0, TEX_SLOT_CLUT }); // CLUT
+	initialize.push_back({ &u_remShadowMap, 0, 7 });
 
 	GLRProgramFlags flags{};
 	flags.supportDualSource = gstate_c.Use(GPU_USE_DUALSOURCE_BLEND);

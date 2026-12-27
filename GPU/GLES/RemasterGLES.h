@@ -15,25 +15,37 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
-// Experimental "remaster" effects for the OpenGL ES backend: ambient occlusion, screen-space
-// contact shadows and distance blur, applied between the 3D scene and the HUD.
+// Experimental "remaster" effects for the OpenGL ES backend: sun light and sun shadows on the scenery
+// and the models standing in it, glossy armor, and distance blur between the 3D scene and the HUD.
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "Common/GPU/thin3d.h"
+#include "Common/GPU/OpenGL/GLRenderManager.h"
+#include "GPU/GLES/RemasterMap.h"
 
 class FramebufferManagerCommon;
+struct LinkedShader;
 
 class RemasterGLES {
 public:
-	// Called at the start of every flush.
-	void OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
-	// Strength of the environment reflection for the draw being flushed, and camera-space "up".
-	void ReflectionUniform(float out[4]) const;
+	// Called at the start of every flush, before anything is bound. verts is the raw PSP vertex data.
+	void OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount);
+	// Sets the per-draw uniforms of the shader that is about to draw.
+	void ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program);
 	void DeviceLost();
 
 private:
-	bool Apply(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	enum class Receiver { NONE, SCENERY, MODEL };
+
+	void LoadMaps();
+	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
+	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool CreateObjects(Draw::DrawContext *draw);
+	void SunDirection(float out[3]) const;
 
 	int sceneDraws_ = 0;
 	float proj_[16]{};
@@ -41,11 +53,26 @@ private:
 	float zCenter_ = 32767.0f;
 	float zScale_ = -32767.0f;
 
-	Draw::Pipeline *occlusion_ = nullptr;
-	Draw::Pipeline *composite_ = nullptr;
+	bool mapsLoaded_ = false;
+	std::vector<std::unique_ptr<RemasterMap>> maps_;
+	std::vector<int> matches_;
+	int activeMap_ = -1;
+	Receiver receiver_ = Receiver::NONE;
+
+	// World position to shadow map texture coordinates and depth, column major.
+	float lightMatrix_[16]{};
+	float shadowRange_ = 1.0f;
+	int bakedMap_ = -1;
+	int bakedAzimuth_ = 0;
+	int bakedElevation_ = 0;
+	int bakedSize_ = 0;
+
+	Draw::Pipeline *caster_ = nullptr;
+	Draw::Pipeline *blur_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;
+	Draw::SamplerState *repeat_ = nullptr;
+	Draw::Framebuffer *shadow_ = nullptr;
 	Draw::Framebuffer *copy_ = nullptr;
-	Draw::Framebuffer *mask_ = nullptr;
 	int width_ = 0;
 	int height_ = 0;
 	bool failed_ = false;

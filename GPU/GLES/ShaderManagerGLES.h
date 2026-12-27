@@ -67,6 +67,11 @@ public:
 	int u_texenv;
 	int u_view;
 	GLint u_remRefl = -1;
+	GLint u_remShadowMat = -1;
+	GLint u_remSunDir = -1;
+	GLint u_remSun = -1;
+	GLint u_remLook = -1;
+	GLint u_remShadowMap = -1;
 	int u_texmtx;
 	int u_world;
 	int u_mipBias;

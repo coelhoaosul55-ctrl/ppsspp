@@ -452,6 +452,7 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">true</ExcludedFromBuild>
     </ClCompile>
     <ClCompile Include="GLES\RemasterGLES.cpp" />
+    <ClCompile Include="GLES\RemasterMap.cpp" />
     <ClCompile Include="GLES\StencilBufferGLES.cpp" />
     <ClCompile Include="GLES\TextureCacheGLES.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">true</ExcludedFromBuild>

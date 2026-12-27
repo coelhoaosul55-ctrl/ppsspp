@@ -255,7 +255,7 @@ void DrawEngineGLES::Flush() {
 	}
 
 	// May switch render targets to run the post effects, so this goes before anything is bound.
-	remaster_.OnFlush(draw_, framebufferManager_);
+	remaster_.OnFlush(draw_, framebufferManager_, drawVerts_[0].verts, dec_->VertexSize(), drawVerts_[0].vertexCount);
 
 	GEPrimitiveType prim = prevPrim_;
 
@@ -357,9 +357,7 @@ void DrawEngineGLES::Flush() {
 		
 		LinkedShader *program = shaderManager_->ApplyFragmentShader(vsid, vshader, pipelineState_, clipInfoFlags_, false);
 		if (program) {
-			float refl[4];
-			remaster_.ReflectionUniform(refl);
-			render_->SetUniformF(&program->u_remRefl, 4, refl);
+			remaster_.ApplyUniforms(draw_, render_, program);
 		}
 		if (!program) {
 			// Failed to link. No program is bound, so drawing would use whatever was bound before.
@@ -463,9 +461,7 @@ void DrawEngineGLES::Flush() {
 
 		LinkedShader *linked = shaderManager_->ApplyFragmentShader(vsid, vshader, pipelineState_, clipInfoFlags_, result.pixelMapped);
 		if (linked) {
-			float refl[4];
-			remaster_.ReflectionUniform(refl);
-			render_->SetUniformF(&linked->u_remRefl, 4, refl);
+			remaster_.ApplyUniforms(draw_, render_, linked);
 		}
 		if (!linked) {
 			// Not much we can do here. Let's skip drawing.

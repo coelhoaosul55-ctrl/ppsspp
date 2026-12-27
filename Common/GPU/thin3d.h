@@ -250,6 +250,7 @@ enum class NativeObject {
 	NULL_IMAGEVIEW_ARRAY,
 	THIN3D_PIPELINE_LAYOUT,
 	PUSH_POOL,
+	FRAMEBUFFER,  // OpenGL only: the GLRFramebuffer *.
 };
 
 enum class Aspect {

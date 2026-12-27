@@ -340,10 +340,19 @@ public:
 
 	// Experimental remaster effects (OpenGL).
 	// Remaster effect strengths in percent, 0 is off.
-	int iRemasterAO;
-	int iRemasterShadows;
+	int iRemasterSunShadow;
+	int iRemasterSunLight;
+	int iRemasterSunWarmth;
+	int iRemasterSunAzimuth;    // Degrees.
+	int iRemasterSunElevation;  // Degrees above the horizon.
+	int iRemasterShadowTint;
+	int iRemasterShadowSoftness;
+	int iRemasterShadowDistance;  // World units.
+	int iRemasterShadowDetail;    // 1 to 3: 1024, 2048 or 4096 pixel shadow map.
+	int iRemasterShadowBias;
 	int iRemasterReflection;
 	int iRemasterDOF;
+	int iRemasterDOFDistance;
 	bool bRemasterCompare;  // Not saved: hides the effects while comparing in the panel.
 
 	// We'll carry over the old single layout into landscape for now.

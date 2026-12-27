@@ -436,6 +436,13 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 		if (fsMinmaxDiscard || fsDepthClamp) {
 			WRITE(p, "%s highp vec2 v_zw;\n", compat.varying_fs);
 		}
+		// Remaster: sun light and shadows.
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "uniform highp sampler2D u_remShadowMap;\n");
+			WRITE(p, "uniform highp vec4 u_remSun;\n");   // shadow, sun light, distance, blur step
+			WRITE(p, "uniform highp vec4 u_remLook;\n");  // bias, warmth, blue shadows, on
+			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_fs);
+		}
 
 		if (!enableFragmentTestCache) {
 			if (enableAlphaTest && !alphaTestAgainstZero) {
@@ -928,6 +935,28 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 		} else {
 			// No texture mapping
 			WRITE(p, "  vec4 v = v_color0%s;\n", secondary);
+		}
+
+		// Remaster: before fog, so the haze is not darkened.
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "  if (u_remLook.w > 0.0) {\n");
+			WRITE(p, "    highp vec3 c = v_remShadow.xyz;\n");
+			WRITE(p, "    float lit = 1.0;\n");
+			WRITE(p, "    if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {\n");
+			WRITE(p, "      lit = 0.0;\n");
+			WRITE(p, "      for (int x = -1; x <= 1; x++) {\n");
+			WRITE(p, "        for (int y = -1; y <= 1; y++) {\n");
+			WRITE(p, "          lit += step(c.z - u_remLook.x, textureLod(u_remShadowMap, c.xy + vec2(x, y) * u_remSun.w, 0.0).r);\n");
+			WRITE(p, "        }\n");
+			WRITE(p, "      }\n");
+			WRITE(p, "      lit /= 9.0;\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "    float near = 1.0 - smoothstep(0.7 * u_remSun.z, u_remSun.z, 1.0 / gl_FragCoord.w);\n");
+			WRITE(p, "    vec3 dark = mix(vec3(1.0), mix(vec3(0.45), vec3(0.36, 0.45, 0.62), u_remLook.z), u_remSun.x);\n");
+			WRITE(p, "    vec3 warm = mix(vec3(0.6), vec3(0.75, 0.6, 0.38), u_remLook.y);\n");
+			WRITE(p, "    v.rgb *= mix(vec3(1.0), dark, (1.0 - lit) * near);\n");
+			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + u_remSun.y * clamp(v_remShadow.w, 0.0, 1.0) * mix(1.0, lit, near) * warm), 1.0);\n");
+			WRITE(p, "  }\n");
 		}
 
 		if (enableFog) {

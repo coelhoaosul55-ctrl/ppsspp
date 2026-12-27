@@ -69,6 +69,9 @@
     <ClInclude Include="GLES\RemasterGLES.h">
       <Filter>GLES</Filter>
     </ClInclude>
+    <ClInclude Include="GLES\RemasterMap.h">
+      <Filter>GLES</Filter>
+    </ClInclude>
     <ClInclude Include="Common\IndexGenerator.h">
       <Filter>Common</Filter>
     </ClInclude>
@@ -327,6 +330,9 @@
       <Filter>GLES</Filter>
     </ClCompile>
     <ClCompile Include="GLES\RemasterGLES.cpp">
+      <Filter>GLES</Filter>
+    </ClCompile>
+    <ClCompile Include="GLES\RemasterMap.cpp">
       <Filter>GLES</Filter>
     </ClCompile>
     <ClCompile Include="Common\IndexGenerator.cpp">

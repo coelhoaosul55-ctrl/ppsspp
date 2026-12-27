@@ -364,6 +364,10 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "uniform mat4 u_view;\n");
 			if (ShaderLanguageIsOpenGL(compat.shaderLanguage))
 				WRITE(p, "uniform highp vec4 u_remRefl;\n");  // Camera-space up, strength.
+			if (compat.shaderLanguage == GLSL_3xx) {
+				WRITE(p, "uniform highp mat4 u_remShadowMat;\n");
+				WRITE(p, "uniform highp vec4 u_remSunDir;\n");
+			}
 			*uniformMask |= DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX;
 			if (doTextureTransform) {
 				WRITE(p, "uniform mediump mat4 u_texmtx;\n");
@@ -438,6 +442,10 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 
 		if (fsMinmaxDiscard || fsDepthClamp) {
 			WRITE(p, "%s highp vec2 v_zw;\n", compat.varying_vs);
+		}
+		// Remaster: position in the sun's shadow map, and how much the surface faces the sun.
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_vs);
 		}
 	}
 
@@ -515,6 +523,10 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		}
 		WRITE(p, "  %sv_fogdepth = fog;\n", compat.vsOutPrefix);
 
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "  v_remShadow = vec4(0.0);\n");
+		}
+
 		// If non-through, the viewport has already been applied here.
 		WRITE(p, "  vec4 outPos = position;\n");
 
@@ -528,6 +540,9 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "  mediump vec3 worldnormal = normalizeOr001(mul(vec4(%snormal, 0.0), u_world).xyz);\n", flipNormal ? "-" : "");
 		} else {
 			WRITE(p, "  mediump vec3 worldnormal = normalizeOr001(mul(vec4(0.0, 0.0, %s1.0, 0.0), u_world).xyz);\n", flipNormal ? "-" : "");
+		}
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "  v_remShadow = vec4((u_remShadowMat * vec4(worldpos, 1.0)).xyz, dot(worldnormal, u_remSunDir.xyz));\n");
 		}
 		if (enableLighting || doShadeMapping) {
 			// The viewer is at infinity along view space +z: in world space, the view matrix's third column.

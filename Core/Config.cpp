@@ -982,14 +982,19 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::GRAPHICS, "Texture Filter").Choices(texFilteringNames, 1),
 	ConfigSetting("Smart2DTexFiltering", SETTING(g_Config, bSmart2DTexFiltering), false, CfgFlag::PER_GAME | CfgFlag::REPORT)
 		.Label(I18NCat::GRAPHICS, "Smart 2D texture filtering"),
-	ConfigSetting("RemasterAOStrength", SETTING(g_Config, iRemasterAO), 0, CfgFlag::PER_GAME)
-		.Label(I18NCat::GRAPHICS, "Ambient occlusion"),
-	ConfigSetting("RemasterShadowsStrength", SETTING(g_Config, iRemasterShadows), 0, CfgFlag::PER_GAME)
-		.Label(I18NCat::GRAPHICS, "Contact shadows"),
-	ConfigSetting("RemasterReflectionStrength", SETTING(g_Config, iRemasterReflection), 0, CfgFlag::PER_GAME)
-		.Label(I18NCat::GRAPHICS, "Armor reflections"),
-	ConfigSetting("RemasterDOFStrength", SETTING(g_Config, iRemasterDOF), 0, CfgFlag::PER_GAME)
-		.Label(I18NCat::GRAPHICS, "Distance blur"),
+	ConfigSetting("RemasterSunShadow", SETTING(g_Config, iRemasterSunShadow), 0, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterSunLight", SETTING(g_Config, iRemasterSunLight), 0, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterSunWarmth", SETTING(g_Config, iRemasterSunWarmth), 50, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterSunAzimuth", SETTING(g_Config, iRemasterSunAzimuth), 356, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterSunElevation", SETTING(g_Config, iRemasterSunElevation), 56, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterShadowTint", SETTING(g_Config, iRemasterShadowTint), 40, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterShadowSoftness", SETTING(g_Config, iRemasterShadowSoftness), 30, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterShadowDistance", SETTING(g_Config, iRemasterShadowDistance), 150, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterShadowDetail", SETTING(g_Config, iRemasterShadowDetail), 2, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterShadowBias", SETTING(g_Config, iRemasterShadowBias), 35, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterReflectionStrength", SETTING(g_Config, iRemasterReflection), 0, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterDOFStrength", SETTING(g_Config, iRemasterDOF), 0, CfgFlag::PER_GAME),
+	ConfigSetting("RemasterDOFDistance", SETTING(g_Config, iRemasterDOFDistance), 35, CfgFlag::PER_GAME),
 	ConfigSetting("InternalResolution", SETTING(g_Config, iInternalResolution), &DefaultInternalResolution, CfgFlag::PER_GAME | CfgFlag::REPORT)
 		.Label(I18NCat::GRAPHICS, "Rendering Resolution").Choices(internalResolutionNames).OnChanged(&OnInternalResolutionChanged),
 	ConfigSetting("AndroidHwScale", SETTING(g_Config, iAndroidHwScale), 0, CfgFlag::DEFAULT)
