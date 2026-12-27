@@ -54,18 +54,8 @@ private:
 		float weight;
 	};
 
-	// One draw of a model, in world space.
-	struct Caster {
-		uint64_t mesh;    // The same for every frame the same mesh is drawn.
-		float center[3];
-		float radius;
-		std::vector<float> vertices;  // x, y, z, u, v.
-		int age;          // Frames since the game last drew it.
-	};
-
 	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
 	bool ActiveMapIs(const char *suffix) const;
-	void RememberCasters();
 	void LoadMaps();
 	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
@@ -88,9 +78,7 @@ private:
 
 	std::vector<Glow> glows_;   // Collected during this frame.
 	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
-	std::vector<Caster> casters_;     // Models drawn this frame.
-	std::vector<Caster> remembered_;  // Vehicles that left the view and still cast their shadow.
-	size_t casterFloats_ = 0;
+	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	float modelMatrix_[16]{};
 	float modelRange_ = 1.0f;
