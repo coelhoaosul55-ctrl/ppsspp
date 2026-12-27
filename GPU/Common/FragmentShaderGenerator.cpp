@@ -438,7 +438,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 		}
 		// Remaster: sun light and shadows.
 		if (compat.shaderLanguage == GLSL_3xx) {
-			WRITE(p, "uniform highp sampler2D u_remShadowMap;\n");
+			WRITE(p, "uniform highp sampler2DShadow u_remShadowMap;\n");
 			WRITE(p, "uniform highp vec4 u_remSun;\n");   // shadow, sun light, distance, blur step
 			WRITE(p, "uniform highp vec4 u_remLook;\n");  // bias, warmth, blue shadows, on
 			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_fs);
@@ -447,7 +447,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "uniform highp vec4 u_remExtra;\n");  // relief depth, number of lights, on
 			WRITE(p, "uniform highp mat4 u_remLightPos;\n");  // Columns: camera-space position, radius.
 			WRITE(p, "uniform highp mat4 u_remLightCol;\n");
-			WRITE(p, "uniform highp sampler2D u_remDynMap;\n");  // Shadows of characters and vehicles.
+			WRITE(p, "uniform highp sampler2DShadow u_remDynMap;\n");  // Shadows of characters and vehicles.
 			WRITE(p, "uniform highp mat4 u_remDynMat;\n");
 			WRITE(p, "uniform highp vec4 u_remDyn;\n");  // strength, bias, texel size
 		}
@@ -985,7 +985,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      lit = 0.0;\n");
 			WRITE(p, "      for (int x = -1; x <= 1; x++) {\n");
 			WRITE(p, "        for (int y = -1; y <= 1; y++) {\n");
-			WRITE(p, "          lit += step(c.z - u_remLook.x, textureLod(u_remShadowMap, c.xy + vec2(x, y) * u_remSun.w, 0.0).r);\n");
+			WRITE(p, "          lit += textureLod(u_remShadowMap, vec3(c.xy + vec2(x, y) * u_remSun.w, c.z - u_remLook.x), 0.0);\n");
 			WRITE(p, "        }\n");
 			WRITE(p, "      }\n");
 			WRITE(p, "      lit /= 9.0;\n");
@@ -1000,7 +1000,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "        float open = 0.0;\n");
 			WRITE(p, "        for (int x = 0; x <= 1; x++) {\n");
 			WRITE(p, "          for (int y = 0; y <= 1; y++) {\n");
-			WRITE(p, "            open += step(m.z - u_remDyn.y, textureLod(u_remDynMap, m.xy + (vec2(x, y) - 0.5) * u_remDyn.z * 2.0, 0.0).r);\n");
+			WRITE(p, "            open += textureLod(u_remDynMap, vec3(m.xy + (vec2(x, y) - 0.5) * u_remDyn.z * 2.0, m.z - u_remDyn.y), 0.0);\n");
 			WRITE(p, "          }\n");
 			WRITE(p, "        }\n");
 			WRITE(p, "        shade = max(shade, (1.0 - open * 0.25) * u_remDyn.x);\n");

@@ -807,7 +807,8 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 		render->SetUniformM4x4(&program->u_remDynMat, fromView);
 		GLRFramebuffer *models = (GLRFramebuffer *)draw->GetNativeObject(Draw::NativeObject::FRAMEBUFFER, modelShadow_);
 		render->BindFramebufferAsTexture(models, MODEL_SHADOW_SLOT, GL_DEPTH_BUFFER_BIT);
-		render->SetTextureSampler(MODEL_SHADOW_SLOT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_NEAREST, GL_NEAREST, 0.0f);
+		render->SetTextureSampler(MODEL_SHADOW_SLOT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 0.0f);
+		render->SetTextureDepthCompare(MODEL_SHADOW_SLOT);
 	}
 	render->SetUniformF(&program->u_remDyn, 4, dyn);
 	render->SetUniformM4x4(&program->u_remShadowMat, matrix);
@@ -817,7 +818,8 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	// Straight to the render manager: thin3d itself only tracks a few texture units.
 	GLRFramebuffer *shadow = (GLRFramebuffer *)draw->GetNativeObject(Draw::NativeObject::FRAMEBUFFER, shadow_);
 	render->BindFramebufferAsTexture(shadow, SHADOW_SLOT, GL_DEPTH_BUFFER_BIT);
-	render->SetTextureSampler(SHADOW_SLOT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_NEAREST, GL_NEAREST, 0.0f);
+	render->SetTextureSampler(SHADOW_SLOT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 0.0f);
+	render->SetTextureDepthCompare(SHADOW_SLOT);
 }
 
 bool RemasterGLES::ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {

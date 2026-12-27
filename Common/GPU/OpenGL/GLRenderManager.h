@@ -741,6 +741,15 @@ public:
 		data.raster.depthClampEnable = depthClamp;
 	}
 	
+	// Makes the depth texture in a slot answer "is this depth in front?", filtered by the GPU (sampler2DShadow).
+	void SetTextureDepthCompare(int slot) {
+		_dbg_assert_(curRenderStep_ && curRenderStep_->stepType == GLRStepType::RENDER);
+		_dbg_assert_(slot < MAX_GL_TEXTURE_SLOTS);
+		GLRRenderData &data = curRenderStep_->commands.push_uninitialized();
+		data.cmd = GLRRenderCommand::TEXTURECOMPARE;
+		data.textureSampler.slot = slot;
+	}
+
 	// Modifies the current texture as per GL specs, not global state.
 	void SetTextureSampler(int slot, GLenum wrapS, GLenum wrapT, GLenum magFilter, GLenum minFilter, float anisotropy) {
 		_dbg_assert_(curRenderStep_ && curRenderStep_->stepType == GLRStepType::RENDER);
