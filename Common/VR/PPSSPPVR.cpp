@@ -354,18 +354,18 @@ void UpdateVRInput(bool haptics, float dp_xscale, float dp_yscale) {
 		bool pressed = IN_VRGetButtonState(mouseController) & ovrButton_Trigger;
 		if (mousePressed != pressed) {
 			if (pressed) {
-				touch.flags = TouchInputFlags::DOWN | TouchInputFlags::MOUSE;
+				touch.flags = TouchInputFlags::DOWN | TouchInputFlags::MOUSE | TouchInputFlags::VR_POINTER;
 				touch.buttons = 1;
 				cbNativeTouch(touch);
 			} else {
-				touch.flags = TouchInputFlags::UP | TouchInputFlags::MOUSE;
+				touch.flags = TouchInputFlags::UP | TouchInputFlags::MOUSE | TouchInputFlags::VR_POINTER;
 				touch.buttons = 1;
 				cbNativeTouch(touch);
 			}
 			mousePressed = pressed;
 		} else {
 			// Simulate mouse move. This allows for dragging stuff in the UI and scrolling without using the mousewheel emulation.
-			touch.flags = TouchInputFlags::MOVE | TouchInputFlags::MOUSE;
+			touch.flags = TouchInputFlags::MOVE | TouchInputFlags::MOUSE | TouchInputFlags::VR_POINTER;
 			touch.buttons = mousePressed ? 1 : 0;
 			cbNativeTouch(touch);
 		}
@@ -568,13 +568,12 @@ bool StartVRRender() {
 
 		// Decide if the scene is 3D or not
 		VR_SetConfigFloat(VR_CONFIG_CANVAS_ASPECT, 480.0f / 272.0f);
-		bool vrStereo = !PSP_CoreParameter().compat.vrCompat().ForceMono && g_Config.bEnableStereo;
 		if (!IsBigScreenVRMode() && (appMode == VR_GAME_MODE)) {
-			VR_SetConfig(VR_CONFIG_MODE, vrStereo ? VR_MODE_STEREO_6DOF : VR_MODE_MONO_6DOF);
+			VR_SetConfig(VR_CONFIG_MODE, g_Config.bEnableStereo ? VR_MODE_STEREO_6DOF : VR_MODE_MONO_6DOF);
 			VR_SetConfig(VR_CONFIG_REPROJECTION, IsImmersiveVRMode() ? 0 : 1);
 			vrFlatGame = false;
 		} else if (appMode == VR_GAME_MODE) {
-			VR_SetConfig(VR_CONFIG_MODE, vrStereo ? VR_MODE_STEREO_SCREEN : VR_MODE_MONO_SCREEN);
+			VR_SetConfig(VR_CONFIG_MODE, g_Config.bEnableStereo ? VR_MODE_STEREO_SCREEN : VR_MODE_MONO_SCREEN);
 			if (IsGameVRScene()) {
 				vrFlatGame = true;
 			}
@@ -623,8 +622,7 @@ int GetVRPassesCount() {
 #ifdef __LIBRETRO__
 	return Libretro::VRActive() ? 2 : 1;
 #else
-	bool vrStereo = !PSP_CoreParameter().compat.vrCompat().ForceMono && g_Config.bEnableStereo;
-	return vrStereo ? 2 : 1;
+	return g_Config.bEnableStereo ? 2 : 1;
 #endif
 }
 
@@ -644,9 +642,6 @@ bool IsFlatVRGame() {
 }
 
 bool IsFlatVRScene() {
-	if (g_Config.bForceVR && (!vrFlatForced || !g_Config.bManualForceVR)) {
-		return false;
-	}
 	int vrMode = VR_GetConfig(VR_CONFIG_MODE);
 	return (vrMode == VR_MODE_MONO_SCREEN) || (vrMode == VR_MODE_STEREO_SCREEN);
 }
@@ -659,8 +654,7 @@ bool IsImmersiveVRMode() {
 	return g_Config.bEnableImmersiveVR && !PSP_CoreParameter().compat.vrCompat().IdentityViewHack;
 }
 
-bool Is2DVRObject(float* projMatrix, bool ortho) {
-
+bool IsProjection2D(const float *projMatrix) {
 	// Quick analyze if the object is in 2D
 	if ((fabs(fabs(projMatrix[12]) - 1.0f) < EPSILON) && (fabs(fabs(projMatrix[13]) - 1.0f) < EPSILON) && (fabs(fabs(projMatrix[14]) - 1.0f) < EPSILON)) {
 		return true;
@@ -669,13 +663,23 @@ bool Is2DVRObject(float* projMatrix, bool ortho) {
 	} else if (fabs(projMatrix[15] - 1) < EPSILON) {
 		return true;
 	}
+	return IsMatrixIdentity(projMatrix);
+}
 
+bool Is2DVRObject(float* projMatrix, bool ortho) {
+	if (IsProjection2D(projMatrix)) {
+		return true;
+	}
 	// Update 3D geometry count
-	bool identity = IsMatrixIdentity(projMatrix);
-	if (!identity && !ortho) {
+	if (!ortho) {
 		vr3DGeometryCount++;
 	}
-	return identity || ortho;
+	return ortho;
+}
+
+float GetWorldUnitsPerMeter() {
+	const float unitsPerMeter = PSP_CoreParameter().compat.vrCompat().UnitsPerMeter;
+	return unitsPerMeter > 0.0f ? unitsPerMeter : 1.0f;
 }
 
 void UpdateVRParams(float* projMatrix) {
@@ -744,7 +748,10 @@ void UpdateVRProjection(float* projMatrix, float* output) {
 			output[i] = 0;
 		}
 	}
-	output[11] *= g_Config.fFieldOfViewPercentage / 100.0f;
+	// Off while the Screen button forces the game's own view.
+	if (!vrFlatForced) {
+		output[11] *= g_Config.fVRFieldOfViewPercentage / 100.0f;
+	}
 }
 
 void UpdateVRView(float* leftEye, float* rightEye) {
@@ -774,10 +781,7 @@ void UpdateVRView(float* leftEye, float* rightEye) {
 void UpdateVRViewMatrices() {
 
 	// Get 6DoF scale
-	float scale = 1.0f;
-	if (PSP_CoreParameter().compat.vrCompat().UnitsPerMeter > 0) {
-		scale = PSP_CoreParameter().compat.vrCompat().UnitsPerMeter;
-	}
+	const float scale = GetWorldUnitsPerMeter();
 
 	// Get input
 	XrPosef invView = XrPosef_Identity();
@@ -867,23 +871,27 @@ void UpdateVRViewMatrices() {
 	}
 
 	for (int matrix = VR_VIEW_MATRIX_LEFT_EYE; matrix <= VR_VIEW_MATRIX_RIGHT_EYE; matrix++) {
+		float eyeM[16];
+		memcpy(eyeM, M, sizeof(eyeM));
 
-		// Stereoscopy
-		bool vrStereo = !PSP_CoreParameter().compat.vrCompat().ForceMono && g_Config.bEnableStereo;
-		if (vrStereo && IsVREnabled()) {
-			bool mirrored = vrMirroring[VR_MIRRORING_AXIS_Z] ^ (matrix == VR_VIEW_MATRIX_RIGHT_EYE);
+		// Stereoscopy: each eye half the IPD from the center, on opposite sides.
+		if (g_Config.bEnableStereo && IsVREnabled()) {
+			// The eyes are apart along X, so the side follows the X mirroring, not Z's (which some games
+			// flip alone, with a camera looking down +Z).
+			// The setting is for games where that still comes out wrong.
+			bool mirrored = vrMirroring[VR_MIRRORING_AXIS_X] ^ (matrix == VR_VIEW_MATRIX_RIGHT_EYE) ^ g_Config.bSwapStereoEyes;
 			float dx = fabs(vrView[1].pose.position.x - vrView[0].pose.position.x);
 			float dy = fabs(vrView[1].pose.position.y - vrView[0].pose.position.y);
 			float dz = fabs(vrView[1].pose.position.z - vrView[0].pose.position.z);
 			float ipd = sqrt(dx * dx + dy * dy + dz * dz);
 			XrVector3f separation = {ipd * scale * 0.5f, 0.0f, 0.0f};
 			separation = XrQuaternionf_Rotate(invView.orientation, separation);
-			separation = XrVector3f_ScalarMultiply(separation, mirrored ? -1.0f : 2.0f);
-			M[3] += separation.x;
-			M[7] += separation.y;
-			M[11] += separation.z;
+			separation = XrVector3f_ScalarMultiply(separation, mirrored ? -1.0f : 1.0f);
+			eyeM[3] += separation.x;
+			eyeM[7] += separation.y;
+			eyeM[11] += separation.z;
 		}
 
-		memcpy(vrMatrix[matrix], M, sizeof(float) * 16);
+		memcpy(vrMatrix[matrix], eyeM, sizeof(float) * 16);
 	}
 }

@@ -287,6 +287,8 @@ DrawEngineMetal::Pipeline *DrawEngineMetal::GetOrCreatePipeline(const MetalPipel
 	pipeline->fragmentArrayTextureMask = fs->info.arrayTextureMask;
 	pipeline->fragmentTextureMask = fs->info.textureMask;
 	pipeline->state = [MetalPipelineState new];
+	// Both stages read the view mask, which is only set for multiview pipelines.
+	pipeline->state.multiview = vs->info.multiview || fs->info.multiview;
 	pipeline->format = format;
 	pipelines_.Insert(key, pipeline);
 	gpuStats.totals.numPipelinesCreated++;
@@ -308,6 +310,10 @@ DrawEngineMetal::Pipeline *DrawEngineMetal::GetOrCreatePipeline(const MetalPipel
 	blend.value = key.blend;
 	MTLRenderPipelineDescriptor *desc = [MTLRenderPipelineDescriptor new];
 	desc.vertexDescriptor = vd;
+	if (vs->info.multiview) {
+		// Layered rendering needs the primitive class on macOS. Everything is drawn as triangles.
+		desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+	}
 	desc.rasterSampleCount = format.sampleCount;
 	desc.depthAttachmentPixelFormat = format.depth;
 	desc.stencilAttachmentPixelFormat = format.stencil;
@@ -603,10 +609,10 @@ static inline void BindTexture(MetalRenderManager *rm, __unsafe_unretained id<MT
 	rm->SetFragmentSampler(sampler, index);
 }
 
-void DrawEngineMetal::BindResources(const Pipeline *pipeline) {
-	uint64_t dirty = shaderManager_->UpdateUniforms(framebufferManager_->UseBufferedRendering(), false);
+void DrawEngineMetal::BindResources(const Pipeline *pipeline, bool pixelMapped) {
+	uint64_t dirty = shaderManager_->UpdateUniforms(framebufferManager_->UseBufferedRendering(), pixelMapped);
 	if ((dirty & DIRTY_BASE_UNIFORMS) || !baseUBO_.buffer || uboFrame_ != rm_->FrameNumber()) {
-		baseUBO_ = rm_->Push().Push(&shaderManager_->BaseUniforms(), sizeof(UB_VS_FS_Base), 256);
+		baseUBO_ = rm_->Push().Push(shaderManager_->BaseUniforms(), ShaderManagerMetal::BaseBufferSize(), 256);
 	}
 	if ((dirty & DIRTY_LIGHT_UNIFORMS) || !lightUBO_.buffer || uboFrame_ != rm_->FrameNumber()) {
 		lightUBO_ = rm_->Push().Push(&shaderManager_->LightUniforms(), sizeof(UB_VS_Lights), 256);
@@ -676,6 +682,9 @@ void DrawEngineMetal::Flush() {
 		ClipInfoFlags changed = (ClipInfoFlags)((u32)clipInfoFlags_ ^ (u32)lastClipInfoFlags_);
 		if (changed & (ClipInfoFlags::DepthClampFragment | ClipInfoFlags::MinMaxZDiscard)) {
 			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE | DIRTY_RASTER_STATE);
+		}
+		if (changed & ClipInfoFlags::NoNearClip) {
+			gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE);
 		}
 		if (changed & ClipInfoFlags::FlatZ) {
 			gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);
@@ -758,7 +767,7 @@ void DrawEngineMetal::Flush() {
 			ResetAfterSkippedDraw();
 			return;
 		}
-		BindResources(pipeline);
+		BindResources(pipeline, false);
 		if (cpuClip.cpuLit) {
 			if (cpuClip.cpuLitStream) {
 				const MetalPushAlloc litAlloc = rm_->Push().Push(cpuClip.cpuLitStream, cpuClip.numVerts * 8, 16);
@@ -832,15 +841,7 @@ void DrawEngineMetal::Flush() {
 				ResetAfterSkippedDraw();
 				return;
 			}
-			// UpdateUniforms in BindResources would otherwise use pixelMapped = false.
-			uint64_t dirty = shaderManager_->UpdateUniforms(framebufferManager_->UseBufferedRendering(), result.pixelMapped);
-			if (dirty & DIRTY_BASE_UNIFORMS) {
-				baseUBO_ = MetalPushAlloc{};
-			}
-			if (dirty & DIRTY_LIGHT_UNIFORMS) {
-				lightUBO_ = MetalPushAlloc{};
-			}
-			BindResources(pipeline);
+			BindResources(pipeline, result.pixelMapped);
 			MetalPushAlloc valloc = rm_->Push().Push(result.drawBuffer, result.drawVertexCount * sizeof(TransformedVertex), 16);
 			DrawPrimitives(MTLPrimitiveTypeTriangle, valloc.buffer, valloc.offset, result.drawIndexCount, inds);
 		} else if (action == SW_CLEAR) {

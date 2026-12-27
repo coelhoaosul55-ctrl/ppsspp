@@ -176,6 +176,7 @@ public:
 	GameRegion region = GameRegion::UNKNOWN;
 	IdentifiedFileType fileType;
 	bool hasConfig = false;
+	bool notDownloaded = false;  // An iCloud file that isn't on the device, so nothing was read from it.
 
 	// Pre read the data, create a texture the next time
 	GameInfoTex icon;
@@ -199,6 +200,11 @@ public:
 	// The firmware updater bundled on the disc, if any - see GameInfoFlags::BUNDLED_UPDATE_INFO.
 	// Always left empty for anything that isn't an ISO.
 	BundledUpdateInfo bundledUpdate;
+
+	// For PSP_ISO, with PARAM_SFO: what the disc holds (PSP_UMD_TYPE_* bits), and for a disc with video,
+	// whether its game can boot.
+	u32 umdDiscType = 0;
+	bool umdHasBootableGame = false;
 
 	std::string errorString;
 
@@ -226,6 +232,8 @@ public:
 	// Cancels in-flight loads and drops everything, textures included. Main thread only.
 	void Clear();
 	void PurgeType(IdentifiedFileType fileType);
+	// Drops what's known about one file, so it's read again next time it's asked for.
+	void Forget(const Path &gamePath);
 
 	// All data in GameInfo including icon.texture may be zero the first time you call this
 	// but filled in later asynchronously in the background. So keep calling this,

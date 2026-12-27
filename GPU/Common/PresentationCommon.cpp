@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+
+#include "ppsspp_config.h"
 #include "Common/GPU/thin3d.h"
 #include "Common/GPU/ShaderWriter.h"
 
@@ -326,7 +328,13 @@ static std::string ReadShaderSrc(const Path &filename) {
 bool PresentationCommon::UpdatePostShader(const DisplayLayoutConfig &config) {
 	DestroyStereoShader();
 
-	if (gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE)) {
+	const bool useStereo = gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE);
+	// Before looking up any of them. Nothing else may have loaded the list yet (starting a game directly, say).
+	if (useStereo || !g_Config.vPostShaderNames.empty()) {
+		ReloadAllPostShaderInfo(draw_);
+	}
+
+	if (useStereo) {
 		const ShaderInfo *stereoShaderInfo = GetPostShaderInfo(g_Config.sStereoToMonoShader);
 		if (stereoShaderInfo) {
 			bool result = CompilePostShader(stereoShaderInfo, &stereoPipeline_);
@@ -340,7 +348,6 @@ bool PresentationCommon::UpdatePostShader(const DisplayLayoutConfig &config) {
 
 	std::vector<const ShaderInfo *> shaderInfo;
 	if (!g_Config.vPostShaderNames.empty()) {
-		ReloadAllPostShaderInfo(draw_);
 		shaderInfo = GetFullPostShadersChain(g_Config.vPostShaderNames);
 	}
 
@@ -573,7 +580,8 @@ Draw::Pipeline *PresentationCommon::CreatePipeline(std::vector<Draw::ShaderModul
 	DepthStencilState *depth = draw_->CreateDepthStencilState({ false, false, Comparison::LESS });
 	BlendState *blendstateOff = alphaBlend ?
 		draw_->CreateBlendState({ true, 0xF, BlendFactor::SRC_ALPHA, BlendFactor::ONE_MINUS_SRC_ALPHA, BlendOp::ADD, BlendFactor::ONE, BlendFactor::ONE_MINUS_SRC_ALPHA, BlendOp::ADD }) :
-		draw_->CreateBlendState({ false, 0xF });
+		// The PSP's alpha is its stencil. Where the window is shown with its alpha, keep the clear's 1 instead.
+		draw_->CreateBlendState({ false, draw_->GetBugs().Has(Bugs::WINDOW_ALPHA_SHOWN) ? 0x7 : 0xF });
 	RasterState *rasterNoCull = draw_->CreateRasterState({});
 
 	PipelineDesc pipelineDesc{ Primitive::TRIANGLE_STRIP, shaders, inputLayout, depth, blendstateOff, rasterNoCull, uniformDesc };
@@ -602,7 +610,8 @@ void PresentationCommon::CreateDeviceObjects() {
 	texColor_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D) }, false, &vsTexColBufDesc);
 	texColorRBSwizzle_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D_RB_SWIZZLE) }, false, &vsTexColBufDesc);
 	texColorBlend_ = CreatePipeline({ draw_->GetVshaderPreset(VS_TEXTURE_COLOR_2D), draw_->GetFshaderPreset(FS_TEXTURE_COLOR_2D) }, false, &vsTexColBufDesc, true);
-	if (IsVREnabled() && lang_ == GLSL_VULKAN && draw_->GetDeviceCaps().multiViewSupported) {
+	// Not lang_: the constructor gets here before the framebuffer manager calls SetLanguage.
+	if (IsVREnabled() && draw_->GetShaderLanguageDesc().shaderLanguage == GLSL_VULKAN && draw_->GetDeviceCaps().multiViewSupported) {
 		// FS_TEXTURE_COLOR_2D, sampling the layer of the eye being drawn.
 		static const VaryingDef varyings[] = {
 			{ "vec4", "oColor0", SEM_COLOR0, 0, "lowp" },
@@ -984,8 +993,11 @@ void PresentationCommon::RunPostshaderPasses(const DisplayLayoutConfig &config, 
 			performShaderPass(shaderInfo, postShaderFramebuffer, postShaderPipeline, vertOffset);
 		}
 
-		if (isFinalAtOutputResolution && postShaderInfo_.back().isUpscalingFilter)
+		if (isFinalAtOutputResolution && postShaderInfo_.back().isUpscalingFilter) {
 			useNearest = true;
+			// CopyToOutput runs the final pass, and picks its sampler from these.
+			outputFlags_ |= OutputFlags::NEAREST;
+		}
 	} else {
 		// Only need to update the first four verts, the rest are unused.
 		draw_->UpdateBuffer(vdata_, (const uint8_t *)verts, 0, postVertsOffset, Draw::UPDATE_DISCARD);
@@ -1309,6 +1321,18 @@ void PresentationCommon::CalculateRenderResolution(const DisplayLayoutConfig &co
 	}
 	if (zoom <= 1 || firstIsUpscalingFilter)
 		zoom = 1;
+
+	// Render targets have to fit in a texture. Framebuffers can be up to 1024 wide, but are usually 512 or less.
+	// Elsewhere we only assume 512 for now, so old GPUs with a 2048 limit don't lose 3x and 4x.
+#if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
+	const int maxFramebufferWidth = 1024;
+#else
+	const int maxFramebufferWidth = 512;
+#endif
+	const int maxZoom = (int)draw_->GetDeviceCaps().maxTextureSize / maxFramebufferWidth;
+	if (maxZoom >= 1 && zoom > maxZoom) {
+		zoom = maxZoom;
+	}
 
 	if (upscaling) {
 		*upscaling = firstIsUpscalingFilter;

@@ -42,7 +42,9 @@
 bool __KernelIsDispatchEnabled();
 
 void GPUCommon::Flush() {
-	drawEngineCommon_->Flush();
+	if (drawEngineCommon_->HasQueuedDraws()) {
+		drawEngineCommon_->Flush();
+	}
 }
 
 GPUCommon::GPUCommon(GraphicsContext *gfxCtx, Draw::DrawContext *draw) :
@@ -71,6 +73,9 @@ void GPUCommon::BeginHostFrame(const DisplayLayoutConfig &config) {
 
 	// TODO: Assume config may have changed - maybe move to resize.
 	gstate_c.Dirty(DIRTY_ALL);
+
+	// Holding Screen shows the game's own view. DIRTY_ALL above picks up a change.
+	UpdateCameraHacksForFrame();
 
 	UpdateCmdInfo();
 
@@ -292,6 +297,20 @@ u32 GPUCommon::VideoRowBytesFrom(u32 addr, u32 rowBytes) const {
 
 void GPUCommon::NoteVideoRange(u32 addr, u32 size, u32 rowBytes) {
 	addr &= 0x3FFFFFFF;
+	// A copy that touches or overlaps a copied range extends it. Infected copies each converted
+	// frame into VRAM one row per sceDmacMemcpy, and as separate ranges the texture clamp only saw
+	// the first row (VideoBytesFrom), so every row of the video showed that one.
+	if (rowBytes == 0) {
+		for (VideoInfo &info : videos_) {
+			if (info.rowBytes == 0 && addr <= info.addr + info.size && info.addr <= addr + size) {
+				const u32 end = std::max(info.addr + info.size, addr + size);
+				info.addr = std::min(info.addr, addr);
+				info.size = end - info.addr;
+				info.flips = gpuStats.totals.numFlips;
+				return;
+			}
+		}
+	}
 	// A game blits its video frame every displayed frame while waiting for the next one, so the
 	// same few buffers arrive over and over. Refresh the one we already have rather than stacking
 	// a duplicate per frame - IsVideo() scans this linearly.
@@ -523,6 +542,13 @@ bool GPUCommon::GetMatrix24(GEMatrixType type, u32_le *result, u32 cmdbits) {
 
 void GPUCommon::ResetMatrices() {
 	// This means we restored a context, so update the visible matrix data.
+	CopyMatricesToVisible();
+
+	// Assume all the matrices changed, so dirty things related to them.
+	gstate_c.Dirty(DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX | DIRTY_PROJMATRIX | DIRTY_TEXMATRIX | DIRTY_FRAGMENTSHADER_STATE);
+}
+
+void GPUCommon::CopyMatricesToVisible() {
 	for (size_t i = 0; i < ARRAY_SIZE(gstate.boneMatrix); ++i)
 		matrixVisible.bone[i] = toFloat24(gstate.boneMatrix[i]);
 	for (size_t i = 0; i < ARRAY_SIZE(gstate.worldMatrix); ++i)
@@ -533,9 +559,6 @@ void GPUCommon::ResetMatrices() {
 		matrixVisible.proj[i] = toFloat24(gstate.projMatrix[i]);
 	for (size_t i = 0; i < ARRAY_SIZE(gstate.tgenMatrix); ++i)
 		matrixVisible.tgen[i] = toFloat24(gstate.tgenMatrix[i]);
-
-	// Assume all the matrices changed, so dirty things related to them.
-	gstate_c.Dirty(DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX | DIRTY_PROJMATRIX | DIRTY_TEXMATRIX | DIRTY_FRAGMENTSHADER_STATE);
 }
 
 u32 GPUCommon::EnqueueList(u32 listpc, u32 stall, int subIntrBase, PSPPointer<PspGeListArgs> args, bool head, bool *runList) {
@@ -1486,7 +1509,7 @@ void GPUCommon::Execute_BoundingBox(u32 op, u32 diff) {
 	const VertexDecoder *dec = drawEngineCommon_->GetVertexDecoder(vertType);
 	int bytesRead = (useInds ? 1 : dec->VertexSize()) * count;
 
-	if (!Memory::IsValidRange(gstate_c.vertexAddr, bytesRead)) {
+	if (!Memory::IsValidRange(gstate_c.vertexAddr, bytesRead) || IsMisalignedFloatVertexData(gstate_c.vertexAddr, vertType)) {
 		ERROR_LOG(Log::G3D, "Bad bounding box data: %06x", count);
 		// Data seems invalid. Let's assume the box test passed.
 		currentList->bboxResult = true;
@@ -1510,8 +1533,14 @@ void GPUCommon::Execute_BoundingBox(u32 op, u32 diff) {
 	// The PSP only seems to vary the result based on a single range of 0x100.
 	if (count > 0x200) {
 		// The second to last set of 0x100 is checked (even for odd counts.)
-		size_t skipSize = (count - 0x200) * dec->VertexSize();
-		currentList->bboxResult = drawEngineCommon_->TestBoundingBox((const uint8_t *)control_points + skipSize, inds, 0x100, dec, vertType);
+		const u32 skipSize = (count - 0x200) * dec->VertexSize();
+		// The indices were only range-checked against the unshifted vertex address.
+		if (useInds && !IsValidDrawRange(gstate_c.vertexAddr + skipSize, gstate_c.indexAddr, 0x100, vertType, dec->VertexSize())) {
+			ERROR_LOG(Log::G3D, "Invalid inds in bounding box check");
+			currentList->bboxResult = true;
+		} else {
+			currentList->bboxResult = drawEngineCommon_->TestBoundingBox((const uint8_t *)control_points + skipSize, inds, 0x100, dec, vertType);
+		}
 	} else if (count > 0x100) {
 		int checkSize = count - 0x100;
 		currentList->bboxResult = drawEngineCommon_->TestBoundingBox(control_points, inds, checkSize, dec, vertType);
@@ -1646,7 +1675,8 @@ void GPUCommon::FlushImm() {
 		gstate_c.Dirty(DIRTY_VERTEXSHADER_STATE | DIRTY_FRAGMENTSHADER_STATE | DIRTY_RASTER_STATE | DIRTY_VIEWPORTSCISSOR_STATE | DIRTY_UVSCALEOFFSET);
 	}
 
-	drawEngineCommon_->DispatchSubmitImm(immPrim_, immBuffer_, immCount_, cullMode, immFirstSent_);
+	// immCount_ keeps counting past the buffer on overrun, so clamp it.
+	drawEngineCommon_->DispatchSubmitImm(immPrim_, immBuffer_, std::min(immCount_, (int)MAX_IMMBUFFER_SIZE), cullMode, immFirstSent_);
 	immCount_ = 0;
 	immFirstSent_ = true;
 
@@ -1811,7 +1841,7 @@ void GPUCommon::Execute_ProjMtxNum(u32 op, u32 diff) {
 			if (dst[i] != newVal) {
 				Flush();
 				dst[i] = newVal;
-				gstate_c.Dirty(DIRTY_PROJMATRIX | DIRTY_WORLD_VIEW_PROJ_MATRIX | DIRTY_VIEW_PROJ_MATRIX | DIRTY_CULL_MATRIX);
+				gstate_c.Dirty(DIRTY_PROJMATRIX | DIRTY_WORLD_VIEW_PROJ_MATRIX | DIRTY_VIEW_PROJ_MATRIX | DIRTY_CULL_MATRIX | (gstate_c.cameraOffsetActive ? DIRTY_VIEWMATRIX : 0));
 			}
 			if (++i >= end) {
 				break;
@@ -1834,7 +1864,7 @@ void GPUCommon::Execute_ProjMtxData(u32 op, u32 diff) {
 	if (num < 16 && newVal != ((const u32 *)gstate.projMatrix)[num]) {
 		Flush();
 		((u32 *)gstate.projMatrix)[num] = newVal;
-		gstate_c.Dirty(DIRTY_PROJMATRIX | DIRTY_WORLD_VIEW_PROJ_MATRIX | DIRTY_VIEW_PROJ_MATRIX | DIRTY_CULL_MATRIX);
+		gstate_c.Dirty(DIRTY_PROJMATRIX | DIRTY_WORLD_VIEW_PROJ_MATRIX | DIRTY_VIEW_PROJ_MATRIX | DIRTY_CULL_MATRIX | (gstate_c.cameraOffsetActive ? DIRTY_VIEWMATRIX : 0));
 	}
 	num++;
 	if (num <= 16)
@@ -1986,7 +2016,7 @@ struct DisplayList_v2 {
 };
 
 void GPUCommon::DoState(PointerWrap &p) {
-	auto s = p.Section("GPUCommon", 1, 8);
+	auto s = p.Section("GPUCommon", 1, 9);
 	if (!s)
 		return;
 
@@ -2090,9 +2120,17 @@ void GPUCommon::DoState(PointerWrap &p) {
 		paceListStartTicks_ = 0;
 	}
 
+	// A renderer that doesn't track the visible matrices saves the ones it uses, so the software renderer
+	// gets the game's matrices from its state. Older states may have come from one with stale values: the
+	// context a utility dialog saved and restored then had zeros for them, and Phantasy Star Portable 2
+	// Infinity drew nothing after "Connecting".
+	if (p.mode != PointerWrap::MODE_READ && !TracksVisibleMatrices()) {
+		CopyMatricesToVisible();
+	}
 	if (s >= 5) {
 		Do(p, matrixVisible.all);
-	} else if (p.mode == PointerWrap::MODE_READ) {
+	}
+	if (s < 9 && p.mode == PointerWrap::MODE_READ) {
 		ResetMatrices();
 	}
 	if (s >= 6) {
@@ -2629,7 +2667,9 @@ bool GPUCommon::PerformMemoryCopy(u32 dest, u32 src, int size, GPUCopyFlag flags
 			// Since they're identical we don't need to copy.
 			if (dest != src) {
 				if (Memory::IsValidRange(dest, size) && Memory::IsValidRange(src, size)) {
-					memcpy(Memory::GetPointerWriteUnchecked(dest), Memory::GetPointerUnchecked(src), size);
+					// The game's memmove ends up here too, and memcpy of an overlapping range depends on the
+					// host's C library: Spider-Man 3 shifting an array in VRAM lost an element on Android.
+					memmove(Memory::GetPointerWriteUnchecked(dest), Memory::GetPointerUnchecked(src), size);
 				}
 				if (MemBlockInfoDetailed(size)) {
 					NotifyMemInfoCopy(dest, src, size, "GPUMemcpy/");
@@ -2710,10 +2750,13 @@ bool GPUCommon::PerformWriteColorFromMemory(u32 dest, int size) {
 
 void GPUCommon::PerformWriteFormattedFromMemory(u32 addr, int size, int frameWidth, GEBufferFormat format, int rectWidth) {
 	NoteVideoRange(addr, (u32)size, (u32)(rectWidth * BufferFormatBytesPerPixel(format)));
+	bool rectWritten = false;
 	if (Memory::IsVRAMAddress(addr)) {
-		framebufferManager_->PerformWriteFormattedFromMemory(addr, size, frameWidth, format, rectWidth);
+		rectWritten = framebufferManager_->PerformWriteFormattedFromMemory(addr, size, frameWidth, format, rectWidth);
 	}
-	InvalidateCache(addr, size, GPU_INVALIDATE_SAFE);
+	// SAFE also uploads a whole framebuffer starting at addr from memory, which a written rectangle
+	// makes unnecessary. FORCE invalidates the textures the same way without it.
+	InvalidateCache(addr, size, rectWritten ? GPU_INVALIDATE_FORCE : GPU_INVALIDATE_SAFE);
 }
 
 void GPUCommon::PerformWriteRectFromMemory(u32 addr, int stride, int width, int height, GEBufferFormat format) {
@@ -2930,8 +2973,10 @@ void GPUCommon::UpdateMatrixProducts() {
 
 	// Compute any dirty product matrices.
 	if (gstate_c.IsDirty(DIRTY_VIEW_PROJ_MATRIX)) {
-		Mat4x3F32 view(gstate.viewMatrix);
-		Mat4F32 proj(gstate.projMatrix);
+		float viewTemp[12];
+		Mat4x3F32 view(GetRenderViewMatrix(viewTemp));
+		float temp[16];
+		Mat4F32 proj(GetRenderProjMatrix(temp));
 		Mul4x3By4x4(view, proj).Store(gstate_c.viewproj);
 	}
 

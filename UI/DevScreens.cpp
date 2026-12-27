@@ -255,33 +255,19 @@ void DevMenuScreen::CreatePopupContents(UI::ViewGroup *parent) {
 	auto dev = GetI18NCategory(I18NCat::DEVELOPER);
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
 
-	ScrollView *scroll = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f));
-	LinearLayout *items = new LinearLayout(ORIENT_VERTICAL);
+	ScrollView *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+	PopupChoiceGroupList *groups = scroll->Add(new PopupChoiceGroupList());
+	groups->SetSpacing(12.0f);
 
-	items->SetSpacing(0.0f);
+	// Debuggers and the developer settings.
+	ChoiceGroup *debugGroup = groups->Add(new ChoiceGroup());
 
-	items->Add(new Choice(dev->T("Log View")))->OnClick.Add([this](UI::EventParams & e) {
-		UpdateUIState(UISTATE_PAUSEMENU);
-		screenManager()->push(new LogViewScreen());
-	});
-
-	items->Add(new Choice(dev->T("Logging Channels")))->OnClick.Add([this](UI::EventParams & e) {
-		UpdateUIState(UISTATE_PAUSEMENU);
-		screenManager()->push(new LogConfigScreen());
-	});
-
-	if (PSP_CoreParameter().fileType != IdentifiedFileType::PPSSPP_GE_DUMP) {
-		items->Add(new Choice(dev->T("Create frame dump")))->OnClick.Add([](UI::EventParams &e) {
-			SaveFrameDump();
-		});
-	}
-
-	items->Add(new Choice(dev->T("Debugger"), ImageID("I_DEBUGGER")))->OnClick.Add([](UI::EventParams &e) {
+	debugGroup->Add(new Choice(dev->T("Debugger"), ImageID("I_DEBUGGER")))->OnClick.Add([](UI::EventParams &e) {
 		g_Config.bShowImDebugger = !g_Config.bShowImDebugger;
 	});
 
 	if (WebServerRunning(WebServerFlags::DEBUGGER)) {
-		items->Add(new Choice(dev->T("Remote debugger"), ImageID("I_NETWORK")))->OnClick.Add([](UI::EventParams &e) {
+		debugGroup->Add(new Choice(dev->T("Remote debugger"), ImageID("I_NETWORK")))->OnClick.Add([](UI::EventParams &e) {
 			int port = g_Config.iRemoteISOPort;  // Also used for serving a local remote debugger.
 			if (g_Config.bRemoteDebuggerLocal) {
 				// TODO: Need to modify this URL to add /cpu when we upgrade to the latest version of the web debugger.
@@ -294,27 +280,69 @@ void DevMenuScreen::CreatePopupContents(UI::ViewGroup *parent) {
 		});
 	}
 
-	items->Add(new Choice(sy->T("Developer Tools")))->OnClick.Add([this](UI::EventParams &e) {
+	debugGroup->Add(new Choice(sy->T("Developer Tools")))->OnClick.Add([this](UI::EventParams &e) {
 		UpdateUIState(UISTATE_PAUSEMENU);
 		GameSettingsScreen *settings = new GameSettingsScreen(gamePath_);
 		settings->OpenDeveloperTools();
 		screenManager()->push(settings);
 	});
 
-	// Debug overlay
-	AddOverlayList(items, screenManager());
+	// Graphics.
+	ChoiceGroup *graphicsGroup = groups->Add(new ChoiceGroup());
 
-	items->Add(new Choice(dev->T("Jit Compare")))->OnClick.Add([this](UI::EventParams &e) {
+	if (PSP_CoreParameter().fileType != IdentifiedFileType::PPSSPP_GE_DUMP) {
+		graphicsGroup->Add(new Choice(dev->T("Create frame dump")))->OnClick.Add([](UI::EventParams &e) {
+			SaveFrameDump();
+		});
+	}
+
+	// Debug overlay
+	AddOverlayList(graphicsGroup, screenManager());
+
+	ChoiceGroup *genCodeGroup = groups->Add(new ChoiceGroup());
+
+	genCodeGroup->Add(new Choice(dev->T("Shader Viewer")))->OnClick.Add([this](UI::EventParams &e) {
+		UpdateUIState(UISTATE_PAUSEMENU);
+		if (gpu) { // Avoid crashing if chosen while the game is being loaded.
+			screenManager()->push(new ShaderListScreen());
+		}
+	});
+
+	genCodeGroup->Add(new Choice(dev->T("Jit Compare")))->OnClick.Add([this](UI::EventParams &e) {
 		UpdateUIState(UISTATE_PAUSEMENU);
 		screenManager()->push(new JitCompareScreen());
 	});
-	items->Add(new Choice(dev->T("Shader Viewer")))->OnClick.Add([this](UI::EventParams &e) {
+
+	// Logging.
+	ChoiceGroup *logGroup = groups->Add(new ChoiceGroup());
+
+	logGroup->Add(new Choice(dev->T("Log View")))->OnClick.Add([this](UI::EventParams & e) {
 		UpdateUIState(UISTATE_PAUSEMENU);
-		if (gpu)  // Avoid crashing if chosen while the game is being loaded.
-			screenManager()->push(new ShaderListScreen());
+		screenManager()->push(new LogViewScreen());
 	});
 
-	items->Add(new Choice(dev->T("Toggle Freeze")))->OnClick.Add([](UI::EventParams &e) {
+	logGroup->Add(new Choice(dev->T("Logging Channels")))->OnClick.Add([this](UI::EventParams & e) {
+		UpdateUIState(UISTATE_PAUSEMENU);
+		screenManager()->push(new LogConfigScreen());
+	});
+
+	logGroup->Add(new Choice(dev->T("Reset limited logging")))->OnClick.Add([](UI::EventParams &e) {
+		Reporting::ResetCounts();
+	});
+
+	// This one is not very useful these days, and only really on desktop. Hide it on other platforms.
+	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_DESKTOP) {
+		logGroup->Add(new Choice(dev->T("Dump next frame to log")))->OnClick.Add([](UI::EventParams &e) {
+			if (gpu) {
+				gpu->DumpNextFrame();
+			}
+		});
+	}
+
+	// The emulated system.
+	ChoiceGroup *systemGroup = groups->Add(new ChoiceGroup());
+
+	systemGroup->Add(new Choice(dev->T("Toggle Freeze")))->OnClick.Add([](UI::EventParams &e) {
 		// Freezing restores a savestate every frame, so it's not allowed in hardcore mode.
 		if (Achievements::WarnUserIfHardcoreModeActive(false)) {
 			return;
@@ -326,22 +354,11 @@ void DevMenuScreen::CreatePopupContents(UI::ViewGroup *parent) {
 		}
 	});
 
-	items->Add(new Choice(dev->T("Reset limited logging")))->OnClick.Add([](UI::EventParams &e) {
-		Reporting::ResetCounts();
-	});
-
-	items->Add(new Choice(dev->T("GPI/GPO switches/LEDs")))->OnClick.Add([this, dev](UI::EventParams &e) {
+	systemGroup->Add(new Choice(dev->T("GPI/GPO switches/LEDs")))->OnClick.Add([this, dev](UI::EventParams &e) {
 		screenManager()->push(new GPIGPOScreen(dev->T("GPI/GPO switches/LEDs")));
 	});
 
-	// This one is not very useful these days, and only really on desktop. Hide it on other platforms.
-	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_DESKTOP) {
-		items->Add(new Choice(dev->T("Dump next frame to log")))->OnClick.Add([](UI::EventParams &e) {
-			gpu->DumpNextFrame();
-		});
-	}
-
-	items->Add(new Choice(dev->T("Compatibility flags")))->OnClick.Add([this](UI::EventParams &e) {
+	systemGroup->Add(new Choice(dev->T("Compatibility flags")))->OnClick.Add([this](UI::EventParams &e) {
 		auto dev = GetI18NCategory(I18NCat::DEVELOPER);
 		auto di = GetI18NCategory(I18NCat::DIALOG);
 		std::string activeFlags = PSP_CoreParameter().compat.GetActiveFlagsString();
@@ -363,9 +380,6 @@ void DevMenuScreen::CreatePopupContents(UI::ViewGroup *parent) {
 		screenManager()->push(new MessagePopupScreen(dev->T("Compatibility flags"), compatText, di->T("OK"), ""));
 	});
 
-	scroll->Add(items);
-	parent->Add(scroll);
-
 	g_logManager.EnableOutput(LogOutput::RingBuffer);
 }
 
@@ -379,10 +393,12 @@ void DevMenuScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 void GPIGPOScreen::CreatePopupContents(UI::ViewGroup *parent) {
 	using namespace UI;
 	auto dev = GetI18NCategory(I18NCat::DEVELOPER);
-	parent->Add(new CheckBox(&g_Config.bShowGPOLEDs, dev->T("Show GPO LEDs")));
+	ScrollView *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+	ChoiceGroup *content = scroll->Add(new ChoiceGroup());
+	content->Add(new CheckBox(&g_Config.bShowGPOLEDs, dev->T("Show GPO LEDs")));
 	for (int i = 0; i < 8; i++) {
 		std::string name = ApplySafeSubstitutions(dev->T("GPI switch %1"), i);
-		parent->Add(new BitCheckBox(&g_GPIBits, 1 << i, name));
+		content->Add(new BitCheckBox(&g_GPIBits, 1 << i, name));
 	}
 }
 
@@ -401,24 +417,22 @@ void LogViewScreen::UpdateLog() {
 }
 
 void LogViewScreen::update() {
-	UIBaseDialogScreen::update();
+	UISimpleBaseDialogScreen::update();
 	if (toBottom_) {
 		toBottom_ = false;
 		scroll_->ScrollToBottom();
 	}
 }
 
-void LogViewScreen::CreateViews() {
+std::string_view LogViewScreen::GetTitle() const {
+	auto dev = GetI18NCategory(I18NCat::DEVELOPER);
+	return dev->T("Log View");
+}
+
+void LogViewScreen::CreateDialogViews(UI::ViewGroup *parent) {
 	using namespace UI;
-	auto di = GetI18NCategory(I18NCat::DIALOG);
 
-	LinearLayout *outer = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT));
-	root_ = outer;
-
-	scroll_ = outer->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(1.0)));
-	LinearLayout *bottom = outer->Add(new LinearLayout(ORIENT_HORIZONTAL, new LayoutParams(FILL_PARENT, WRAP_CONTENT)));
-	bottom->Add(new Button(di->T("Back")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
-
+	scroll_ = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f, Margins(12))));
 	vert_ = scroll_->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
 	vert_->SetSpacing(0);
 
@@ -436,10 +450,13 @@ void LogConfigScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	auto di = GetI18NCategory(I18NCat::DIALOG);
 	auto dev = GetI18NCategory(I18NCat::DEVELOPER);
 
-	parent->Add(new Choice(di->T("Toggle All")))->OnClick.Handle(this, &LogConfigScreen::OnToggleAll);
-	parent->Add(new Choice(di->T("Enable All")))->OnClick.Handle(this, &LogConfigScreen::OnEnableAll);
-	parent->Add(new Choice(di->T("Disable All")))->OnClick.Handle(this, &LogConfigScreen::OnDisableAll);
-	parent->Add(new Choice(dev->T("Log Level")))->OnClick.Handle(this, &LogConfigScreen::OnLogLevel);
+	ChoiceGroupList *groupList = parent->Add(new ChoiceGroupList());
+	ChoiceGroup *toggles = groupList->Add(new ChoiceGroup());
+
+	toggles->Add(new Choice(di->T("Toggle All")))->OnClick.Handle(this, &LogConfigScreen::OnToggleAll);
+	toggles->Add(new Choice(di->T("Enable All")))->OnClick.Handle(this, &LogConfigScreen::OnEnableAll);
+	toggles->Add(new Choice(di->T("Disable All")))->OnClick.Handle(this, &LogConfigScreen::OnDisableAll);
+	toggles->Add(new Choice(dev->T("Log Level")))->OnClick.Handle(this, &LogConfigScreen::OnLogLevel);
 }
 
 void LogConfigScreen::CreateContentViews(UI::ViewGroup *parent) {
@@ -452,6 +469,7 @@ void LogConfigScreen::CreateContentViews(UI::ViewGroup *parent) {
 
 	UI::GridLayoutSettings gridsettings(cellSize, 64, 5);
 	gridsettings.fillCells = true;
+	gridsettings.squeezeColumns = true;
 	GridLayout *grid = parent->Add(new GridLayoutList(gridsettings, new LayoutParams(FILL_PARENT, WRAP_CONTENT)));
 
 	for (int i = 0; i < LogManager::GetNumChannels(); i++) {
@@ -570,9 +588,10 @@ void JitDebugScreen::CreateViews() {
 	vert->SetSpacing(0);
 
 	LinearLayout *topbar = new LinearLayout(ORIENT_HORIZONTAL);
-	topbar->Add(new Choice(ImageID("I_NAVIGATE_BACK")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+	topbar->Add(new Choice(ImageID("I_CHEVRON_LEFT")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
 	topbar->Add(new Choice(di->T("Disable All")))->OnClick.Handle(this, &JitDebugScreen::OnDisableAll);
 	topbar->Add(new Choice(di->T("Enable All")))->OnClick.Handle(this, &JitDebugScreen::OnEnableAll);
+	topbar->SetRoundCorners();
 
 	vert->Add(topbar);
 	ChoiceGroup *disabledFlags = vert->Add(new ChoiceGroupList())->Add(new ChoiceGroup(dev->T("Disabled JIT functionality")));
@@ -644,6 +663,10 @@ const bool IsSameExceptForVertexFormat(const VulkanPipelineKey &a, const VulkanP
 void ShaderListScreen::AddPipelineAnalysis(UI::LinearLayout *tabContent) {
 #if !PPSSPP_PLATFORM(UWP)
 	GPU_Vulkan *vgpu = dynamic_cast<GPU_Vulkan *>(gpu);
+	// The software renderer can run on the Vulkan backend too.
+	if (!vgpu) {
+		return;
+	}
 	const PipelineManagerVulkan *pipelineManager = vgpu->GetPipelineManager();
 	// Collect all pipeline keys in a vector.
 	std::vector<VulkanPipelineKey> keys;
@@ -704,14 +727,15 @@ void ShaderViewScreen::CreateViews() {
 	root_ = layout;
 
 	LinearLayout *topbar = new LinearLayout(ORIENT_HORIZONTAL);
-	topbar->Add(new Choice(ImageID("I_CHEVRON_LEFT"), new LinearLayoutParams()))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
-	topbar->Add(new Choice(ImageID("I_FILE_COPY"), new LinearLayoutParams()))->OnClick.Add([this](UI::EventParams &e) {
+	topbar->Add(new Choice(ImageID("I_CHEVRON_LEFT"), new LinearLayoutParams(ITEM_HEIGHT, ITEM_HEIGHT)))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+	topbar->Add(new Choice(ImageID("I_FILE_COPY"), new LinearLayoutParams(ITEM_HEIGHT, ITEM_HEIGHT)))->OnClick.Add([this](UI::EventParams &e) {
 		System_CopyStringToClipboard(gpu->DebugGetShaderString(id_, type_, SHADER_STRING_SHORT_DESC));
 	});
-	topbar->Add(new Choice(dev->T("Copy source code"), ImageID("I_FILE_COPY"), new LinearLayoutParams()))->OnClick.Add([this](UI::EventParams &e) {
+	topbar->Add(new Choice(dev->T("Copy source code"), ImageID("I_FILE_COPY"), new LinearLayoutParams(WRAP_CONTENT, ITEM_HEIGHT)))->OnClick.Add([this](UI::EventParams &e) {
 		System_CopyStringToClipboard(gpu->DebugGetShaderString(id_, type_, SHADER_STRING_SOURCE_CODE));
 	});
-	topbar->Add(new TextView(gpu->DebugGetShaderString(id_, type_, SHADER_STRING_SHORT_DESC), FLAG_DYNAMIC_ASCII | FLAG_WRAP_TEXT, false));
+	topbar->Add(new TextView(gpu->DebugGetShaderString(id_, type_, SHADER_STRING_SHORT_DESC), FLAG_DYNAMIC_ASCII | FLAG_WRAP_TEXT, false, new LinearLayoutParams(0.0f, Gravity::G_VCENTER)));
+	topbar->SetRoundCorners();
 	layout->Add(topbar);
 
 	ScrollView *scroll = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(1.0));
@@ -739,8 +763,7 @@ bool ShaderViewScreen::key(const KeyInput &ki) {
 	return UIBaseDialogScreen::key(ki);
 }
 
-
-const std::string framedumpsBaseUrl = "http://framedump.ppsspp.org/repro/";
+static const std::string g_framedumpsBaseUrl = "http://framedump.ppsspp.org/repro/";
 
 FrameDumpTestScreen::~FrameDumpTestScreen() {
 	if (listing_) {
@@ -761,7 +784,7 @@ void FrameDumpTestScreen::CreateTabs() {
 		ChoiceGroup *dumps = parent->Add(new ChoiceGroupList())->Add(new ChoiceGroup("GE Frame Dumps"));
 
 		for (auto &file : files_) {
-			std::string url = framedumpsBaseUrl + file;
+			const std::string url = g_framedumpsBaseUrl + file;
 			Choice *c = dumps->Add(new Choice(file));
 			c->SetTag(url);
 			c->OnClick.Add([this, url = Path(url)](UI::EventParams &e) {
@@ -782,10 +805,12 @@ void FrameDumpTestScreen::update() {
 
 	if (!listing_) {
 		const char *acceptMime = "text/html, */*; q=0.8";
-		listing_ = g_DownloadManager.StartDownload(framedumpsBaseUrl, Path(), http::RequestFlags::ProgressBar | http::RequestFlags::ProgressBarDelayed, acceptMime);
+		listing_ = g_DownloadManager.StartDownload(g_framedumpsBaseUrl, Path(), http::RequestFlags::ProgressBar | http::RequestFlags::ProgressBarDelayed, acceptMime);
 	}
 
-	if (listing_ && listing_->Done() && files_.empty()) {
+	// Once: an empty or failed listing would otherwise come back here every frame.
+	if (listing_ && listing_->Done() && !listingHandled_) {
+		listingHandled_ = true;
 		if (listing_->ResultCode() == 200) {
 			std::string listingHtml;
 			listing_->buffer().TakeAll(&listingHtml);
@@ -867,6 +892,18 @@ bool TouchTestScreen::touch(const TouchInput &touch) {
 	return true;
 }
 
+void RecreateActivity() {
+	const int SYSTEM_JELLYBEAN = 16;
+	if (System_GetPropertyInt(SYSPROP_SYSTEMVERSION) >= SYSTEM_JELLYBEAN) {
+		INFO_LOG(Log::System, "Sending recreate");
+		System_Notify(SystemNotification::FORCE_RECREATE_ACTIVITY);
+		INFO_LOG(Log::System, "Got back from recreate");
+	} else {
+		auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+		System_Toast(gr->T_cstr("Must Restart", "You must restart PPSSPP for this change to take effect"));
+	}
+}
+
 // TODO: Move this screen out into its own file.
 void TouchTestScreen::CreateViews() {
 	using namespace UI;
@@ -881,9 +918,12 @@ void TouchTestScreen::CreateViews() {
 
 	root_->Add(theTwo);
 
+	ChoiceGroupList *choices = root_->Add(new ChoiceGroupList());
+	ChoiceGroup *choiceGroup = choices->Add(new ChoiceGroup());
+
 #if !PPSSPP_PLATFORM(UWP)
 	static const char *renderingBackend[] = { "OpenGL", "(n/a)", "Direct3D 11", "Vulkan", "Metal" };
-	PopupMultiChoice *renderingBackendChoice = root_->Add(new PopupMultiChoice(&g_Config.iGPUBackend, gr->T("Backend"), renderingBackend, (int)GPUBackend::OPENGL, ARRAY_SIZE(renderingBackend), I18NCat::GRAPHICS, screenManager()));
+	PopupMultiChoice *renderingBackendChoice = choiceGroup->Add(new PopupMultiChoice(&g_Config.iGPUBackend, gr->T("Backend"), renderingBackend, (int)GPUBackend::OPENGL, ARRAY_SIZE(renderingBackend), I18NCat::GRAPHICS, screenManager()));
 	renderingBackendChoice->OnChoice.Handle(this, &TouchTestScreen::OnRenderingBackend);
 
 	if (!g_Config.IsBackendEnabled(GPUBackend::OPENGL))
@@ -898,9 +938,11 @@ void TouchTestScreen::CreateViews() {
 #endif
 
 #if PPSSPP_PLATFORM(ANDROID)
-	root_->Add(new Choice(gr->T("Recreate Activity")))->OnClick.Handle(this, &TouchTestScreen::OnRecreateActivity);
+	choiceGroup->Add(new Choice(gr->T("Recreate Activity"), new LinearLayoutParams(WRAP_CONTENT, ITEM_HEIGHT)))->OnClick.Add([](UI::EventParams&) {
+		RecreateActivity();
+	});
 #endif
-	root_->Add(new Button(di->T("Back"), new LinearLayoutParams(FILL_PARENT, 64, Margins(10, 0))))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+	choiceGroup->Add(new Choice(di->T("Back"), ImageID("I_CHEVRON_LEFT"), new LinearLayoutParams(WRAP_CONTENT, ITEM_HEIGHT)))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
 }
 
 void TouchTestScreen::UpdateLogView() {
@@ -1001,32 +1043,13 @@ void TouchTestScreen::DrawForeground(UIContext &dc) {
 	dc.Flush();
 }
 
-void RecreateActivity() {
-	const int SYSTEM_JELLYBEAN = 16;
-	if (System_GetPropertyInt(SYSPROP_SYSTEMVERSION) >= SYSTEM_JELLYBEAN) {
-		INFO_LOG(Log::System, "Sending recreate");
-		System_Notify(SystemNotification::FORCE_RECREATE_ACTIVITY);
-		INFO_LOG(Log::System, "Got back from recreate");
-	} else {
-		auto gr = GetI18NCategory(I18NCat::GRAPHICS);
-		System_Toast(gr->T_cstr("Must Restart", "You must restart PPSSPP for this change to take effect"));
-	}
-}
-
-void TouchTestScreen::OnImmersiveModeChange(UI::EventParams &e) {
-	System_Notify(SystemNotification::IMMERSIVE_MODE_CHANGE);
-	if (g_Config.iAndroidHwScale != 0) {
-		RecreateActivity();
-	}
-}
-
 void TouchTestScreen::OnRenderingBackend(UI::EventParams &e) {
+	// Picking the one that's running comes here too.
+	if (g_Config.iGPUBackend == (int)GetGPUBackend()) {
+		return;
+	}
 	g_Config.Save("GameSettingsScreen::RenderingBackend");
 	System_RestartApp("--start-screen=touchscreentest");
-}
-
-void TouchTestScreen::OnRecreateActivity(UI::EventParams &e) {
-	RecreateActivity();
 }
 
 static const float kPi = 3.14159265f;
@@ -1061,7 +1084,7 @@ class ColorTestView : public UI::View {
 public:
 	ColorTestView(UI::LayoutParams *layoutParams) : UI::View(layoutParams) {}
 	void Draw(UIContext &dc) override;
-	std::string DescribeText() const override { return "Color test"; }
+	std::string DescribeText() const override { return std::string(T(I18NCat::DEVELOPER, "Color test")); }
 
 private:
 	struct Label {
@@ -1197,5 +1220,8 @@ void ColorTestScreen::CreateViews() {
 	auto di = GetI18NCategory(I18NCat::DIALOG);
 	root_ = new LinearLayout(ORIENT_VERTICAL);
 	root_->Add(new ColorTestView(new LinearLayoutParams(FILL_PARENT, FILL_PARENT, 1.0f)));
-	root_->Add(new Button(di->T("Back"), new LinearLayoutParams(FILL_PARENT, 64, Margins(10, 0))))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
+
+	ChoiceGroupList *groupList = root_->Add(new ChoiceGroupList());
+	ChoiceGroup *group = groupList->Add(new ChoiceGroup());
+	group->Add(new Button(di->T("Back"), ImageID("I_CHEVRON_LEFT")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
 }

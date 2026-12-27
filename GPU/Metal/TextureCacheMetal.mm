@@ -33,6 +33,9 @@
 #include "GPU/Metal/DrawEngineMetal.h"
 #include "GPU/Metal/FramebufferManagerMetal.h"
 
+// The BC formats only exist from iOS 16.4. GetDataFormatSupport checks for that before they're used.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
 static MTLPixelFormat ToMetalFormat(Draw::DataFormat fmt) {
 	switch (fmt) {
 	case Draw::DataFormat::BC1_RGBA_UNORM_BLOCK: return MTLPixelFormatBC1_RGBA;
@@ -55,6 +58,7 @@ static MTLPixelFormat ToMetalFormat(Draw::DataFormat fmt) {
 		return MTLPixelFormatRGBA8Unorm;
 	}
 }
+#pragma clang diagnostic pop
 
 // Metal names the channels of packed formats from the lowest bits up, and the PSP stores red lowest. So
 // B5G6R5Unorm's "blue" is the PSP's red, and so on, which the swizzle puts back. The same as the Vulkan backend's
@@ -141,12 +145,26 @@ id<MTLComputePipelineState> TextureCacheMetal::CompileComputeShader(const std::s
 	id<MTLComputePipelineState> pipeline = [rm_->Device() newComputePipelineStateWithFunction:function error:&nsError];
 	if (!pipeline) {
 		ERROR_LOG(Log::G3D, "Failed to create texture scaling pipeline %s: %s", tag, nsError.localizedDescription.UTF8String);
+		return nil;
+	}
+	// NNEDI3 4x needs about 19.5 KB of threadgroup memory, more than the 16 KB of Apple2 and Apple3, so it isn't available there.
+	if (pipeline.staticThreadgroupMemoryLength > rm_->Device().maxThreadgroupMemoryLength) {
+		ERROR_LOG(Log::G3D, "Texture scaling shader %s needs %d bytes of threadgroup memory, the GPU has %d", tag, (int)pipeline.staticThreadgroupMemoryLength, (int)rm_->Device().maxThreadgroupMemoryLength);
+		return nil;
 	}
 	return pipeline;
 }
 
 // Compiles synchronously, which only happens when the setting changes or the game starts.
 void TextureCacheMetal::CompileScalingShader() {
+	LoadScalingShader();
+	// A GPU upscaler the device can't run means no scaling, not the CPU scaler.
+	if (g_Config.bTexHardwareScaling && !HasScalingShader()) {
+		standardScaleFactor_ = 1;
+	}
+}
+
+void TextureCacheMetal::LoadScalingShader() {
 	if (!rm_) {
 		return;
 	}
@@ -391,8 +409,9 @@ void TextureCacheMetal::BuildTexture(TexCacheEntry *const entry) {
 
 	int tw, th;
 	plan.GetMipSize(0, &tw, &th);
-	tw = std::min(tw, 16384);
-	th = std::min(th, 16384);
+	const int maxSize = (int)draw_->GetDeviceCaps().maxTextureSize;
+	tw = std::min(tw, maxSize);
+	th = std::min(th, maxSize);
 
 	MTLTextureDescriptor *td = [MTLTextureDescriptor new];
 	td.textureType = plan.depth > 1 ? MTLTextureType3D : MTLTextureType2D;
@@ -407,7 +426,11 @@ void TextureCacheMetal::BuildTexture(TexCacheEntry *const entry) {
 
 	td.usage = MTLTextureUsageShaderRead | (computeUpload ? MTLTextureUsageShaderWrite : 0);
 	td.storageMode = MTLStorageModePrivate;
-	td.swizzle = Swizzle16(mtlFmt);
+	// Only the 16-bit formats (Apple3 and up, like swizzles) need one. Apple2 refuses any swizzle.
+	const MTLTextureSwizzleChannels swizzle = Swizzle16(mtlFmt);
+	if (swizzle.red != MTLTextureSwizzleRed || swizzle.green != MTLTextureSwizzleGreen || swizzle.blue != MTLTextureSwizzleBlue || swizzle.alpha != MTLTextureSwizzleAlpha) {
+		td.swizzle = swizzle;
+	}
 	id<MTLTexture> texture = [rm_->Device() newTextureWithDescriptor:td];
 	if (!texture) {
 		ERROR_LOG(Log::G3D, "Failed to create texture (%dx%d)", tw, th);
@@ -516,7 +539,7 @@ bool TextureCacheMetal::GetCurrentTextureDebug(GPUDebugBuffer &buffer, int level
 	int w = std::max(1, (int)texture.width >> level);
 	int h = std::max(1, (int)texture.height >> level);
 	id<MTLBuffer> readback = [rm_->Device() newBufferWithLength:w * h * bpp options:MTLResourceStorageModeShared];
-	rm_->CopyTextureToBuffer(texture, level, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), readback, 0, w * bpp, w * h * bpp, MTLBlitOptionNone);
+	rm_->CopyTextureToBuffer(texture, 0, level, MTLOriginMake(0, 0, 0), MTLSizeMake(w, h, 1), readback, 0, w * bpp, w * h * bpp, MTLBlitOptionNone);
 	rm_->Flush(true);
 	memcpy(buffer.GetData(), readback.contents, w * h * bpp);
 	*isFramebuffer = false;

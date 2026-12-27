@@ -434,7 +434,7 @@ bool BackgroundAudio::Play() {
 	std::lock_guard<std::mutex> lock(mutex_);
 
 	// Immediately stop the sound if it is turned off while playing.
-	if (g_Config.iUIVolume <= 0) {
+	if (g_Config.iGamePreviewVolume <= 0) {
 		Clear(true);
 		System_AudioClear();
 		return true;
@@ -443,7 +443,8 @@ bool BackgroundAudio::Play() {
 	double now = time_now_d();
 	int sz = 44100 / 60;
 	if (lastPlaybackTime_ > 0.0 && lastPlaybackTime_ <= now) {
-		sz = (int)((now - lastPlaybackTime_) * 44100);
+		// Clamp before converting: after a long gap the count doesn't fit in an int, and x86 turns it into INT_MIN.
+		sz = (int)std::min((now - lastPlaybackTime_) * 44100.0, (double)(BUFSIZE / 2));
 	}
 
 	sz = std::min(BUFSIZE / 2, sz);
@@ -460,6 +461,9 @@ bool BackgroundAudio::Play() {
 				}
 				volumeFader_ = vol;
 			}
+		} else {
+			// Nothing was read, so don't play what the last call left in there.
+			memset(buffer_, 0, sz * 2 * sizeof(buffer_[0]));
 		}
 	} else {
 		for (int i = 0; i < sz * 2; i += 2) {
@@ -525,7 +529,7 @@ void BackgroundAudio::Update() {
 }
 
 double BackgroundAudio::PreviewVideoTime(const Path &game, bool pmfHasAudio, double ownTime) {
-	if (!pmfHasAudio || g_Config.iUIVolume <= 0) {
+	if (!pmfHasAudio || g_Config.iGamePreviewVolume <= 0) {
 		return ownTime;
 	}
 	std::lock_guard<std::mutex> lock(mutex_);
@@ -627,6 +631,9 @@ static Sample *LoadMp3(const uint8_t *data, size_t size) {
 	std::unique_ptr<AudioDecoder> decoder;
 	std::vector<int16_t> samples;
 	int16_t frameBuf[1152 * 2];
+	std::vector<uint8_t> frameCopy;
+	// At least ffmpeg's AV_INPUT_BUFFER_PADDING_SIZE.
+	constexpr int FRAME_PADDING = 64;
 	int sampleRate = 0;
 	int delay = 0;
 	int padding = 0;
@@ -652,9 +659,12 @@ static Sample *LoadMp3(const uint8_t *data, size_t size) {
 				continue;
 			}
 		}
+		// ffmpeg reads a little past the end of the frame, which for the last frame would be past the file's buffer.
+		frameCopy.assign(frameSize + FRAME_PADDING, 0);
+		memcpy(frameCopy.data(), data + pos, frameSize);
 		int consumed = 0;
 		int outSamples = 0;
-		if (frameRate == sampleRate && decoder->Decode(data + pos, frameSize, &consumed, 2, frameBuf, &outSamples)) {
+		if (frameRate == sampleRate && decoder->Decode(frameCopy.data(), frameSize, &consumed, 2, frameBuf, &outSamples)) {
 			samples.insert(samples.end(), frameBuf, frameBuf + outSamples * 2);
 		}
 		pos += frameSize;
@@ -674,9 +684,17 @@ static Sample *LoadMp3(const uint8_t *data, size_t size) {
 }
 
 Sample *Sample::Load(const std::string &path) {
+	// Check the size before reading, a large file picked by the user can't be allocated on 32-bit devices.
+	const size_t maxSize = 16 * 1024 * 1024;
+	File::FileInfo info;
+	if (g_VFS.GetFileInfo(path, &info) && info.size > maxSize) {
+		WARN_LOG(Log::Audio, "Sample '%s' is too large (%llu bytes)", path.c_str(), (unsigned long long)info.size);
+		return nullptr;
+	}
+
 	size_t data_size = 0;
 	uint8_t *data = g_VFS.ReadFile(path.c_str(), &data_size);
-	if (!data || data_size < 4 || data_size > 100000000) {
+	if (!data || data_size < 4 || data_size > maxSize) {
 		WARN_LOG(Log::Audio, "Failed to load sample '%s'", path.c_str());
 		delete[] data;
 		return nullptr;

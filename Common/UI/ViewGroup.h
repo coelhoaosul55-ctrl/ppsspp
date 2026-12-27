@@ -108,8 +108,9 @@ public:
 
 	void Recurse(std::function<void(View *)> func) override;
 
-
 protected:
+	void AutoRoundChildren(RoundCorners outerCorners, Orientation orientation, float spacing);
+
 	std::string DescribeListUnordered(std::string_view heading) const;
 	std::string DescribeListOrdered(std::string_view heading) const;
 
@@ -184,6 +185,8 @@ public:
 		: LayoutParams(LP_LINEAR), weight(wgt), gravity(Gravity::G_TOPLEFT), margins(mgn), hasMargins_(true) {}
 	LinearLayoutParams(float wgt, Gravity grav, const Margins &mgn)
 		: LayoutParams(LP_LINEAR), weight(wgt), gravity(grav), margins(mgn), hasMargins_(true) {}
+	LinearLayoutParams(Size w, Size h, Gravity grav)
+		: LayoutParams(w, h, LP_LINEAR), weight(0.0f), gravity(grav), margins(0), hasMargins_(false) {}
 	LinearLayoutParams(Size w, Size h, float wgt = 0.0f, Gravity grav = Gravity::G_TOPLEFT)
 		: LayoutParams(w, h, LP_LINEAR), weight(wgt), gravity(grav), margins(0), hasMargins_(false) {}
 	LinearLayoutParams(Size w, Size h, float wgt, Gravity grav, const Margins &mgn)
@@ -309,6 +312,10 @@ public:
 	}
 	std::string DescribeLog() const override { return "FlowLayout: " + View::DescribeLog(); }
 
+	// Override, applies rounding to the corners of the child views, based on their position in the layout and the orientation. Masked by the outerCorners.
+	// Note that if the view's spacing is not 0.0f, all views will get the rounded corners since they will appear separate.
+	void SetRoundCorners(RoundCorners outerCorners = RoundCorners::All) override;
+
 private:
 	struct Row {
 		size_t first;  // Index into views_.
@@ -336,6 +343,9 @@ struct GridLayoutSettings {
 	int rowHeight;
 	int spacing;
 	bool fillCells;
+	// For narrow layouts (portrait): if fewer than three full columns fit, narrow the columns
+	// to fit two when the width is over 1.333 columns, and three when it's over 2.
+	bool squeezeColumns = false;
 };
 
 class GridLayoutParams : public LayoutParams {
@@ -380,6 +390,7 @@ private:
 	GridLayoutSettings settings_;
 	Margins padding_;
 	int numColumns_ = 1;
+	int columnWidth_ = 0;  // settings_.columnWidth, or narrower if squeezed.
 };
 
 class GridLayoutList : public GridLayout {

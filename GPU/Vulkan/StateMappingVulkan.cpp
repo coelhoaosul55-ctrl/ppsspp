@@ -211,6 +211,17 @@ void DrawEngineVulkan::ConvertStateToVulkanKey(FramebufferManagerVulkan &fbManag
 				key.destColor = VK_BLEND_FACTOR_ONE;
 			}
 		}
+
+		// Not when the shader reads the framebuffer, which takes the binding. Then the EQUAL test stays as it is.
+		// Also not when this render pass has written depth: the hardware only gets EQUAL wrong against depth from an
+		// earlier pass, and games mostly use it to draw over something they just drew. Copying the depth ends the pass,
+		// which Split/Second did 37 times a frame. A new pass dirties the blend state, so this is checked again then.
+		const bool testsOwnPass = framebufferManager_->DepthWrittenInPass();
+		const bool shaderDepthEqual = gstate_c.depthEqualNeedsShader && !testsOwnPass && !gstate.isModeClear() && !(pipelineState_.FramebufferRead() && useBufferedRendering);
+		if (shaderDepthEqual != gstate_c.shaderDepthEqual) {
+			gstate_c.shaderDepthEqual = shaderDepthEqual;
+			gstate_c.Dirty(DIRTY_DEPTHSTENCIL_STATE | DIRTY_FRAGMENTSHADER_STATE);
+		}
 	}
 
 	if (gstate_c.IsDirty(DIRTY_RASTER_STATE)) {
@@ -360,11 +371,22 @@ void DrawEngineVulkan::BindShaderBlendTex() {
 
 			// Must dirty blend state here so we re-copy next time.  Example: Lunar's spell effects.
 			dirtyRequiresRecheck_ |= DIRTY_BLEND_STATE;
-		} else {
-			boundSecondary_ = VK_NULL_HANDLE;
+			return;
 		}
-	} else {
-		boundSecondary_ = VK_NULL_HANDLE;
+		if (gstate_c.shaderDepthEqual) {
+			if (framebufferManager_->BindDepthCopyAsTexture(1)) {
+				boundSecondary_ = (VkImageView)draw_->GetNativeObject(Draw::NativeObject::BOUND_TEXTURE1_IMAGEVIEW);
+			} else {
+				boundSecondary_ = (VkImageView)draw_->GetNativeObject(Draw::NativeObject::NULL_IMAGEVIEW_ARRAY);
+			}
+			return;
+		}
+	}
+	boundSecondary_ = VK_NULL_HANDLE;
+	// Any other draw may change the depth.
+	framebufferManager_->DiscardDepthCopy();
+	if (!gstate.isModeClear() && gstate.isDepthTestEnabled() && gstate.isDepthWriteEnabled() && gstate.getDepthTestFunction() != GE_COMP_EQUAL) {
+		framebufferManager_->NotifyDepthWritten();
 	}
 }
 

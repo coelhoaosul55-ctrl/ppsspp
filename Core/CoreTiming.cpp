@@ -24,6 +24,7 @@
 #include <set>
 #include <vector>
 
+#include "Common/LogReporting.h"
 #include "Common/Profiler/Profiler.h"
 
 #include "Common/Serialize/Serializer.h"
@@ -111,14 +112,16 @@ u64 GetGlobalTimeUsScaled() {
 u64 GetGlobalTimeUs() {
 	s64 ticksSinceLast = GetTicks(currentMIPS) - lastGlobalTimeTicks;
 	int freq = GetClockFrequencyHz();
-	s64 usSinceLast = ticksSinceLast * 1000000 / freq;
 	if (ticksSinceLast > UINT_MAX) {
-		// Adjust the calculated value to avoid overflow errors.
-		lastGlobalTimeUs += usSinceLast;
-		lastGlobalTimeTicks = GetTicks(currentMIPS);
-		usSinceLast = 0;
+		// Rebase, so the multiply below can't overflow. By whole seconds, which are exactly freq
+		// ticks: dropping the fraction of a microsecond instead made the time depend on when this
+		// happened to be called, and host code (lag sync, the debugger) calls it too.
+		const s64 seconds = ticksSinceLast / freq;
+		lastGlobalTimeUs += seconds * 1000000;
+		lastGlobalTimeTicks += seconds * freq;
+		ticksSinceLast -= seconds * freq;
 	}
-	return lastGlobalTimeUs + usSinceLast;
+	return lastGlobalTimeUs + ticksSinceLast * 1000000 / freq;
 }
 
 // Turns the microsecond deadline into the tick count Advance() compares against. Has to be redone
@@ -128,8 +131,12 @@ static void RecomputeBreakDeadline() {
 		breakDeadlineTicks = 0;
 		return;
 	}
-	const s64 remainingUs = breakDeadlineUs - (s64)GetGlobalTimeUs();
-	breakDeadlineTicks = (s64)GetTicks(currentMIPS) + (remainingUs > 0 ? usToCycles(remainingUs) : 0);
+	// The first tick GetGlobalTimeUs() reads the deadline at, from its base rather than from now: now
+	// is a fraction of a microsecond past what it reads, so the break landed somewhere else depending
+	// on when it was asked for.
+	const s64 freq = GetClockFrequencyHz();
+	const s64 ticks = lastGlobalTimeTicks + ((breakDeadlineUs - lastGlobalTimeUs) * freq + 999999) / 1000000;
+	breakDeadlineTicks = std::max(ticks, (s64)GetTicks(currentMIPS));
 }
 
 void SetBreakDeadlineUs(u64 us) {
@@ -200,8 +207,12 @@ void RestoreRegisterEvent(int &event_type, const char *name, TimedCallback callb
 	// Straight from the file, so don't let a bogus id size the table.
 	if (event_type < -1 || event_type >= MAX_EVENT_TYPES)
 		event_type = -1;
-	if (event_type == -1)
+	if (event_type == -1) {
+		// While saving with no state loaded this session, there's no restore id yet.
+		if (nextEventTypeRestoreId < 0)
+			nextEventTypeRestoreId = (int)event_types.size();
 		event_type = nextEventTypeRestoreId++;
+	}
 	if (event_type >= (int)event_types.size()) {
 		// An event the state doesn't have. Grow the table: an unused slot below may still belong to
 		// a state event whose module restores it later.
@@ -403,6 +414,23 @@ void RemoveEvent(int event_type)
 }
 
 void ProcessEvents() {
+	// Event callbacks can reschedule, which advances and comes back here. With the clock far ahead of
+	// the events, that went one level deeper per overdue event and overflowed the stack. Past a few
+	// levels, leave the rest to the loops further out.
+	static int depth = 0;
+	if (depth >= 8) {
+		// Something moved the clock far past the events. Report which event, and by how much.
+		if (first && first->type >= 0 && first->type < (int)event_types.size()) {
+			const s64 behindUs = cyclesToUs((s64)GetTicks(currentMIPS) - first->time);
+			WARN_LOG_REPORT_ONCE(processeventsdepth, Log::CPU, "Events nested too deep, %s is %lld us overdue", event_types[first->type].name, (long long)behindUs);
+		}
+		return;
+	}
+	struct DepthGuard {
+		DepthGuard() { depth++; }
+		~DepthGuard() { depth--; }
+	} guard;
+
 	while (first) {
 		if (first->time <= (s64)GetTicks(currentMIPS)) {
 			// INFO_LOG(Log::CPU, "%s (%lld, %lld) ", first->name ? first->name : "?", (u64)GetTicks(currentMIPS), (u64)first->time);

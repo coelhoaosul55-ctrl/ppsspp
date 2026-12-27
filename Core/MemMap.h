@@ -344,6 +344,8 @@ struct AddressSpace {
 	bool IsValidAddress(u32 address) const;
 	bool IsValid2AlignedAddress(u32 address) const;
 	bool IsValid4AlignedAddress(u32 address) const;
+	// How much of size bytes from the address is memory (contiguous on the host too).
+	u32 ClampValidSizeAt(u32 address, u32 size) const;
 	bool IsMediaEngine() const { return edramSize != 0; }
 
 	u8 *GetPointerUnchecked(u32 address) const {
@@ -454,6 +456,11 @@ inline void MemcpyUnchecked(const u32 to_address, const void *from_data, const u
 inline void MemcpyUnchecked(const u32 to_address, const u32 from_address, const u32 len) {
 	MemcpyUnchecked(GetPointerWriteUnchecked(to_address), from_address, len);
 }
+
+// A write as the PSP does it whatever the access size: the CPU, the DMAC and the colour conversion all write
+// through the depth mirrors' layouts (pspautotests video/mpeg/cscmirror). Where those apply (DepthMirrorsActive),
+// goes a run of 32 aligned bytes at a time, which the layouts keep together; elsewhere it's MemcpyUnchecked.
+void MemcpyDepthMirrored(u32 to_address, const void *from_data, u32 len);
 
 inline bool AddressesEqualAfterMask(const u32 address1, const u32 address2) {
 	return (address1 & 0x3FFFFFFF) == (address2 & 0x3FFFFFFF);
@@ -578,7 +585,7 @@ inline const char *GetCharPointerUnchecked(const u32 address) {
 	return (const char *)GetPointerUnchecked(address);
 }
 
-// Differences from the above functions: Check for 16-byte alignment, disallow scratchpad (can't texture from there, I don't think).
+// Differences from the above functions: Check for 16-byte alignment.
 inline bool IsValidTextureAddress(const u32 address) {
 	if ((address & 0x3E00000F) == 0x08000000) {
 		return true;  // Can texture from RAM (not sure if kernel RAM too, but let's allow it).
@@ -588,10 +595,12 @@ inline bool IsValidTextureAddress(const u32 address) {
 		// Extended RAM. This used to repeat the first branch's full mask, which made it dead code -
 		// only the 16-byte alignment part of it belongs here.
 		return true;
+	} else if ((address & 0x0F) == 0 && IsScratchpadAddress(address)) {
+		// Mobile Train Simulator draws its HUD text from glyphs in the scratchpad.
+		return true;
 	} else if (IsPPGEAtlasFakeAddress(address, nullptr)) {
 		return true;  // PPGe atlas texture
 	} else {
-		// Can't texture from scratchpad or other kinds of memory.
 		return false;
 	}
 }

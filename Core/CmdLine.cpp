@@ -218,7 +218,7 @@ const char *g_ExceptionActionValues[] = {
 static const CommandLineParam g_autoParams[] = {
 	{POFF(fullscreen), CmdParamType::Bool, "fullscreen", '\0', "Force full screen mode", CmdLineMode::Application},
 	{POFF(fullscreen), CmdParamType::BoolInverse, "windowed", '\0', "Force windowed mode", CmdLineMode::Application},
-	{POFF(startScreen), CmdParamType::String, "start-screen", '\0', "Start on a specific screen (e.g. 'gamesettings', 'touchscreentest', 'colortest', 'firmware', 'memstick', 'storagetest', 'visualmapping')", CmdLineMode::Application},
+	{POFF(startScreen), CmdParamType::String, "start-screen", '\0', "Start on a specific screen (e.g. 'gamesettings', 'touchscreentest', 'colortest', 'firmware', 'memstick', 'storagetest', 'visualmapping', 'store')", CmdLineMode::Application},
 	{POFF(escapeExit), CmdParamType::Bool, "escape-exit", '\0', "Escape key exits the application", CmdLineMode::Application},
 	{POFF(gameWindow), CmdParamType::Bool, "game-window", '\0', "Show the game in a second window, for testing multiple outputs (Vulkan, or Metal on Mac)", CmdLineMode::Application},
 	{POFF(pauseMenuExit), CmdParamType::Bool, "pause-menu-exit", '\0', "Exit the application when the game ends, instead of returning to the menu", CmdLineMode::Application},
@@ -239,13 +239,15 @@ static const CommandLineParam g_autoParams[] = {
 	{POFF(screenshotFilename), CmdParamType::String, "screenshot", '\0', "Compare rendered output against a reference screenshot FILE", CmdLineMode::Headless},
 	{POFF(screenshotFilenameSave), CmdParamType::String, "screenshot-save", '\0', "Save rendered screenshot to specified path (PNG if the path ends in .png, BMP otherwise)", CmdLineMode::Headless},
 	{POFF(screenshotDir), CmdParamType::String, "screenshot-dir", '\0', "Save each test's screenshot as DIR/<test path>.png (relative test paths keep their folders)", CmdLineMode::Headless},
+	{POFF(resultsFile), CmdParamType::String, "results", '\0', "Append a line per test to FILE as it finishes: name, status, milliseconds, shader compile errors", CmdLineMode::Headless},
 	{POFF(replayEnd), CmdParamType::Int, "replay-end", '\0', "When replaying a GE frame dump, only draw primitives up to this one (1-based)", CmdLineMode::Headless},
 	{POFF(dumpCompat), CmdParamType::Bool, "dump-compat", '\0', "Apply the game's compat.ini settings when replaying a GE frame dump (off by default)", CmdLineMode::Headless},
 	{POFF(hardwareTransform), CmdParamType::Bool, "hardware-transform", '\0', "Transform vertices on the GPU (default true); false transforms them on the CPU", CmdLineMode::Headless},
 	{POFF(vertexJit), CmdParamType::Bool, "vertex-jit", '\0', "Decode vertices with the JIT where the host can (default; =false for the C++ decoder)", CmdLineMode::Headless},
 	{POFF(emulateMediaEngine), CmdParamType::Bool, "me-core", '\0', "Emulate the Media Engine for homebrew that runs code on it (default false)"},
 	{POFF(shaderCache), CmdParamType::Bool, "shader-cache", '\0', "Load and save the per-game shader cache (default true); =false to time shader compiles like a first boot"},
-	{POFF(disableGPUFeatures), CmdParamType::String, "disable-gpu-features", '\0', "Act as if the GPU lacked these, to test the fallbacks: comma-separated clip-distance, cull-distance, depth-clamp, framebuffer-fetch, dual-source-blend", CmdLineMode::Headless},
+	{POFF(disableGPUFeatures), CmdParamType::String, "disable-gpu-features", '\0', "Act as if the GPU lacked these, to test the fallbacks: comma-separated clip-distance, cull-distance, depth-clamp, framebuffer-fetch, dual-source-blend, fragment-depth-write, range-culling", CmdLineMode::Headless},
+	{POFF(ignoreGPUBugs), CmdParamType::String, "ignore-gpu-bugs", '\0', "Skip the workarounds for these driver bugs, to check whether a GPU still has them: comma-separated names as in Draw::Bugs, like RASTER_DEPTH_COPY_INEXACT", CmdLineMode::Headless},
 	{POFF(depthFilenameSave), CmdParamType::String, "depth-save", '\0', "Save the depth buffer to FILE along with the screenshot (u32 width, u32 height, u16 depths; float depths if FILE ends in .f32)", CmdLineMode::Headless},
 	{POFF(stencilFilenameSave), CmdParamType::String, "stencil-save", '\0', "Save the stencil buffer to FILE along with the screenshot (u32 width, u32 height, u8 per pixel)", CmdLineMode::Headless},
 	{POFF(screenshotRenderTarget), CmdParamType::Bool, "screenshot-render-target", '\0', "Take screenshots of the current render target instead of the displayed framebuffer", CmdLineMode::Headless},
@@ -304,7 +306,8 @@ static const CommandLineParam g_autoParams[] = {
 	{POFF(debuggerRunPort), CmdParamType::Int, "debugger-run", '\0', "Like --debugger, but starts running instead of waiting at the entry point", CmdLineMode::Headless},
 	{POFF(debuggerPublic), CmdParamType::Bool, "debugger-public", '\0', "Accept debugger connections from other machines, not just this one (127.0.0.1)", CmdLineMode::Headless},
 	{POFF(autoSaveLoadSymbols), CmdParamType::Bool, "auto-save-load-symbols", '\0', "Auto save/load per-module and per-game symbol files (see bAutoSaveLoadSymbols)", CmdLineMode::Both},
-	{POFF(bootVSH), CmdParamType::Bool, "vsh", '\0', "Boot the VSH (requires files dumped from a PSP in the flash0 directory)"},
+	{POFF(bootVSH), CmdParamType::Bool, "vsh", '\0', "Boot the XMB/VSH (requires files dumped from a PSP in the flash0 directory)"},
+	{POFF(bootVSH), CmdParamType::Bool, "xmb", '\0', "Alias for --vsh"},
 	{POFF(disableHLE), CmdParamType::Int, "disable-hle", '\0', "Bitmask of libraries to run the real firmware module for instead of our HLE", CmdLineMode::Both},
 	{POFF(forceHLE), CmdParamType::Int, "force-hle", '\0', "Bitmask of libraries to run our HLE for, even where the real module is the default", CmdLineMode::Both},
 	{POFF(memReadAction), CmdParamType::Enum, "memread", '\0', "Set the action for memory read exceptions", CmdLineMode::Both, g_ExceptionActionValues, ARRAY_SIZE(g_ExceptionActionValues)},
@@ -313,12 +316,24 @@ static const CommandLineParam g_autoParams[] = {
 	{POFF(logNativeCrashes), CmdParamType::Bool, "log-native-crashes", '\0', "Log a native stack trace (Windows only) on an otherwise-unhandled crash", CmdLineMode::Both},
 	{POFF(verbose), CmdParamType::Bool, "verbose", '\0', "Enable verbose output", CmdLineMode::Both},
 	{POFF(printEqualLines), CmdParamType::Bool, "print-equal-lines", '\0', "Print lines that are equal during comparison", CmdLineMode::Headless},
-	{POFF(xres), CmdParamType::Int, "xres", '\0', "Set X resolution", CmdLineMode::Application},
-	{POFF(yres), CmdParamType::Int, "yres", '\0', "Set Y resolution", CmdLineMode::Application},
-	{POFF(dpi), CmdParamType::Double, "dpi", '\0', "Set DPI", CmdLineMode::Application},
+	{POFF(xres), CmdParamType::Int, "xres", '\0', "Set the width of the window's contents in pixels, for this run", CmdLineMode::Application},
+	{POFF(yres), CmdParamType::Int, "yres", '\0', "Set the height of the window's contents in pixels, for this run", CmdLineMode::Application},
+	{POFF(dpi), CmdParamType::Double, "dpi", '\0', "Set the display scale factor (1.0 = 96 DPI)", CmdLineMode::Application},
 	{POFF(scale), CmdParamType::Double, "scale", '\0', "Set scale", CmdLineMode::Application},
 	{POFF(skipLogo), CmdParamType::Bool, "skip-logo", '\0', "Skip the logo screen", CmdLineMode::Application},
 	{POFF(devStore), CmdParamType::Bool, "dev-store", '\0', "Use dev-store.ppsspp.org for the Homebrew Store", CmdLineMode::Application},
+	{POFF(versionOverride), CmdParamType::String, "version-override", '\0', "Show this version on the main and About screens instead of the build's own", CmdLineMode::Application},
+	{POFF(mobileUI), CmdParamType::Bool, "mobile-ui", '\0', "Show the phone and tablet UI (Windows)", CmdLineMode::Application},
+	{POFF(tvUI), CmdParamType::Bool, "tv-ui", '\0', "Show the TV UI (Windows)", CmdLineMode::Application},
+	{POFF(hideExitButton), CmdParamType::Bool, "no-exit-button", '\0', "Leave the Exit button out of the main screen, like the iOS App Store build", CmdLineMode::Application},
+	{POFF(safeInsets), CmdParamType::String, "safe-insets", '\0', "Display safe insets in pixels, as LEFT,TOP,RIGHT,BOTTOM (Windows)", CmdLineMode::Application},
+	{POFF(screenshotFilenameSave), CmdParamType::String, "screenshot-save", '\0', "Save a PNG screenshot of the window's contents to FILE after --screenshot-delay, then exit", CmdLineMode::Application},
+	{POFF(screenshotDelay), CmdParamType::Double, "screenshot-delay", '\0', "Seconds to wait before the --screenshot-save screenshot (default 0.5). With a game, counted from when it's ready: its savestate loaded, or the pause screen opened", CmdLineMode::Application},
+	{POFF(loadNewestState), CmdParamType::Bool, "load-newest-state", '\0', "Load the game's newest savestate once it has booted", CmdLineMode::Application},
+	{POFF(noRecent), CmdParamType::Bool, "no-recent", '\0', "Don't add the booted game to the recent list", CmdLineMode::Application},
+	{POFF(noSaveConfig), CmdParamType::Bool, "no-save-config", '\0', "Don't write any config files: settings changed during the run are lost on exit", CmdLineMode::Application},
+	{POFF(defaultTouchLayout), CmdParamType::Bool, "default-touch-layout", '\0', "Use the default touch control layout for this run, without saving it", CmdLineMode::Application},
+	{POFF(pauseScreenAfter), CmdParamType::Double, "pause-screen-after", '\0', "Open the pause screen this many seconds after the game is ready (its savestate loaded)", CmdLineMode::Application},
 	// TODO: At some point we should maybe simply expose all config settings to be set directly from the command line automatically?
 };
 
@@ -397,6 +412,8 @@ int CommandLineOptions::PrintUsage(const char *progname, const char *situationTe
 	if (mode == CmdLineMode::Headless) {
 		PRINT_STDOUT("  --ignore TESTNAME     ignore the specified test (may be repeated)\n");
 	}
+	PRINT_STDOUT("  --enable-config-bool=NAME  turn on the bool setting NAME (as in ppsspp.ini) for this run (may be repeated)\n");
+	PRINT_STDOUT("  --disable-config-bool=NAME turn it off\n");
 
 	PRINT_STDOUT("  --graphics=BACKEND    use a different gpu backend\n");
 	PRINT_STDOUT("                        options: gles, software, etc. (also opengl3.1, etc.)\n");
@@ -416,6 +433,8 @@ CommandLineParseResult CommandLineOptions::Parse(int argc, const char *argv[], C
 	constexpr std::string_view configOption = "--config=";
 	constexpr std::string_view controlsOption = "--controlconfig=";
 	constexpr std::string_view logLevelOption = "--loglevel=";
+	constexpr std::string_view enableConfigBoolOption = "--enable-config-bool=";
+	constexpr std::string_view disableConfigBoolOption = "--disable-config-bool=";
 
 	// The rest is handled in NativeInit().
 	// NOTE: We don't increment i here, as we'll sometimes handle options that read the next argument.
@@ -434,7 +453,7 @@ CommandLineParseResult CommandLineOptions::Parse(int argc, const char *argv[], C
 			}
 		}
 
-		// single char commands, like -l, -s
+		// single char commands, like -l, -d
 		if (len == 2) {
 			switch (argv[i][1]) {
 			case 'l':
@@ -442,8 +461,8 @@ CommandLineParseResult CommandLineOptions::Parse(int argc, const char *argv[], C
 				enableLogging = true;
 				break;
 			case 's':
-				optionS = true;
-				break;
+				PRINT_STDERR("Error: -s was removed, use --no-save-config.\n");
+				return CommandLineParseResult::Error;
 			case 'd':
 				logLevel = LogLevel::LDEBUG;
 				break;
@@ -557,6 +576,11 @@ CommandLineParseResult CommandLineOptions::Parse(int argc, const char *argv[], C
 			controlsConfigFilename = std::string(argv[i] + controlsOption.size());
 		} else if (startsWith(argv[i], logLevelOption)) {
 			logLevel = static_cast<LogLevel>(atoi(argv[i] + logLevelOption.size()));
+		} else if (startsWith(argv[i], enableConfigBoolOption)) {
+			// Can be repeated, so not a regular auto-param.
+			enabledConfigBools.emplace_back(argv[i] + enableConfigBoolOption.size());
+		} else if (startsWith(argv[i], disableConfigBoolOption)) {
+			disabledConfigBools.emplace_back(argv[i] + disableConfigBoolOption.size());
 		} else if (equals(argv[i], "--ignore")) {
 			// Headless: skip a specific test. Can be repeated, so not a regular auto-param.
 			if (i + 1 < argc) {
@@ -598,6 +622,55 @@ CommandLineParseResult CommandLineOptions::Parse(int argc, const char *argv[], C
 	}
 
 	return CommandLineParseResult::Continue;
+}
+
+// Quotes an argument the way CommandLineToArgvW splits it: backslashes are only special
+// before a quote, where each needs doubling.
+static void AppendQuotedArg(std::string &out, std::string_view option, std::string_view value) {
+	std::string arg = std::string(option) + std::string(value);
+	if (!out.empty()) {
+		out += ' ';
+	}
+	out += '"';
+	size_t backslashes = 0;
+	for (char c : arg) {
+		if (c == '\\') {
+			backslashes++;
+			continue;
+		}
+		if (c == '"') {
+			out.append(backslashes * 2 + 1, '\\');
+		} else {
+			out.append(backslashes, '\\');
+		}
+		backslashes = 0;
+		out += c;
+	}
+	out.append(backslashes * 2, '\\');
+	out += '"';
+}
+
+std::string CommandLineOptions::FolderArgsForRestart() const {
+	std::string args;
+	if (memStick.has_value()) {
+		AppendQuotedArg(args, "--memstick=", memStick.value());
+	}
+	if (nand.has_value()) {
+		AppendQuotedArg(args, "--nand=", nand.value());
+	}
+	if (root.has_value()) {
+		AppendQuotedArg(args, "--root=", root.value());
+	}
+	if (appendConfig.has_value()) {
+		AppendQuotedArg(args, "--appendconfig=", appendConfig.value());
+	}
+	if (!configFilename.empty()) {
+		AppendQuotedArg(args, "--config=", configFilename);
+	}
+	if (!controlsConfigFilename.empty()) {
+		AppendQuotedArg(args, "--controlconfig=", controlsConfigFilename);
+	}
+	return args;
 }
 
 void CommandLineOptions::ApplyToConfig() const {
@@ -672,8 +745,7 @@ void CommandLineOptions::ApplyToConfig() const {
 		g_Config.bEnableLogging = enableLogging.value();
 		g_Config.DoNotSaveSetting(&g_Config.bEnableLogging);
 	}
-	if (optionS) {
-		g_Config.bAutoRun = false;
+	if (noSaveConfig.value_or(false)) {
 		g_Config.bSaveSettings = false;
 	}
 	if (memStickInserted.has_value()) {
@@ -747,6 +819,25 @@ void CommandLineOptions::ApplyToConfig() const {
 	}
 	if (devStore.has_value()) {
 		g_Config.bDevStore = devStore.value();
+	}
+	if (versionOverride.has_value()) {
+		g_Config.sVersionOverride = versionOverride.value();
+	}
+	if (hideExitButton.has_value()) {
+		g_Config.bHideExitButton = hideExitButton.value();
+	}
+	for (const std::string &name : enabledConfigBools) {
+		if (!g_Config.ForceBoolSetting(name, true)) {
+			WARN_LOG(Log::System, "--enable-config-bool: There's no bool setting named '%s'", name.c_str());
+		}
+	}
+	if (defaultTouchLayout.value_or(false)) {
+		g_Config.ForceDefaultTouchLayout();
+	}
+	for (const std::string &name : disabledConfigBools) {
+		if (!g_Config.ForceBoolSetting(name, false)) {
+			WARN_LOG(Log::System, "--disable-config-bool: There's no bool setting named '%s'", name.c_str());
+		}
 	}
 
 	if (root.has_value()) {

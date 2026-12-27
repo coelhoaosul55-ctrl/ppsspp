@@ -25,6 +25,7 @@
 #include "Core/Config.h"
 #include "Core/CwCheat.h"
 #include "Core/Debugger/MemBlockInfo.h"
+#include "Core/Debugger/SymbolMap.h"
 #include "Core/MemMapHelpers.h"
 #include "Core/HLE/HLE.h"
 #include "Core/HLE/FunctionWrappers.h"
@@ -202,6 +203,11 @@ void __KernelShutdown()
 	kernelObjects.List();
 	INFO_LOG(Log::sceKernel, "Shutting down kernel - %i kernel objects alive", kernelObjects.GetCount());
 	hleCurrentThreadName = NULL;
+	// Every module is about to unload. Erasing a big game's functions from the active tables
+	// one at a time is slow (seconds with libc++'s debug checks), and nothing needs them again.
+	if (g_symbolMap) {
+		g_symbolMap->InvalidateActiveSymbols();
+	}
 	kernelObjects.Clear();
 
 	__RegShutdown();
@@ -616,6 +622,11 @@ void KernelObjectPool::DoState(PointerWrap &p) {
 		// The current thread is deleted with the rest. Until sceKernelThread loads the new one,
 		// nothing should look at it.
 		__KernelForgetCurrentThread();
+		// As in __KernelShutdown: the modules unload here and the state's own load right after,
+		// so one rebuild of the active tables beats erasing and re-adding per symbol.
+		if (g_symbolMap) {
+			g_symbolMap->InvalidateActiveSymbols();
+		}
 		kernelObjects.Clear();
 	}
 
@@ -1117,10 +1128,12 @@ const HLEFunction LoadExecForKernel[] = {
 	// support, only knows them by name/NID (or not even that) and stubs them all out.
 	{0X11412288, nullptr,                                            "sceKernelLoadExec_11412288",                '?', ""        },
 	{0XA5ECA6E3, nullptr,                                            "sceKernelLoadExec_11412288",                '?', ""        },
-	{0X00745486, nullptr,                                            "sceKernelLoadExecVSHMs4",                   '?', ""        },
+	// PS1 games on the memory stick, before firmware 6.00 (seen on 4.05 to 5.50).
+	{0X00745486, &WrapI_CU<sceKernelLoadExec>,                       "sceKernelLoadExecVSHMs4",                   'i', "sx"      },
 	{0X4FB44D27, nullptr,                                            "sceKernelLoadExecVSHMs1",                   '?', ""        },
 	{0XCC6A47D2, nullptr,                                            "sceKernelLoadExecVSHMs3",                   '?', ""        },
-	{0X7CABED9B, nullptr,                                            "sceKernelLoadExecVSHMs5",                   '?', ""        },
+	// PS1 games on the memory stick, from firmware 6.00.
+	{0X7CABED9B, &WrapI_CU<sceKernelLoadExec>,                       "sceKernelLoadExecVSHMs5",                   'i', "sx"      },
 	{0X1B305B09, nullptr,                                            "sceKernelLoadExecVSHDiscDebug",             '?', ""        },
 	{0XD4B49C4B, nullptr,                                            "sceKernelLoadExecVSHDiscUpdater",           '?', ""        },
 	{0X2B8813AF, nullptr,                                            "sceKernelLoadExecBufferVSHUsbWlanDebug",    '?', ""        },
@@ -1586,6 +1599,9 @@ const char *KernelErrorToString(u32 err) {
 	case SCE_ERROR_USBMIC_INVALID_MAX_SAMPLES: return "USBMIC_INVALID_MAX_SAMPLES";
 	case SCE_ERROR_USBMIC_INVALID_SAMPLERATE: return "USBMIC_INVALID_SAMPLERATE";
 	case SCE_ERROR_USB_WAIT_TIMEOUT: return "USB_WAIT_TIMEOUT";
+	case SCE_ERROR_USBPSPCM_ALREADY_REGISTERED: return "USBPSPCM_ALREADY_REGISTERED";
+	case SCE_ERROR_USBPSPCM_INVALID_PARAMS: return "USBPSPCM_INVALID_PARAMS";
+	case SCE_ERROR_USBPSPCM_NOT_REGISTERED: return "USBPSPCM_NOT_REGISTERED";
 	case SCE_ERROR_UMD_NOT_READY: return "UMD_NOT_READY";
 
 	case SCE_ERROR_MEMSTICK_DEVCTL_BAD_PARAMS: return "MEMSTICK_DEVCTL_BAD_PARAMS";

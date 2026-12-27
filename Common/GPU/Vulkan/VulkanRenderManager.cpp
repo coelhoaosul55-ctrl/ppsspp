@@ -100,7 +100,7 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 
 	VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
 	ms.rasterizationSamples = multisample ? sampleCount : VK_SAMPLE_COUNT_1_BIT;
-	if (multisample && (flags_ & PipelineFlags::USES_DISCARD)) {
+	if (multisample && (flags_ & PipelineFlags::WANTS_SAMPLE_SHADING)) {
 		// Extreme quality
 		ms.sampleShadingEnable = true;
 		ms.minSampleShading = 1.0f;
@@ -134,9 +134,13 @@ bool VKRGraphicsPipeline::Create(VulkanContext *vulkan, VkRenderPass compatibleR
 	pipe.basePipelineIndex = 0;
 	pipe.subpass = 0;
 
+	std::unique_lock<std::mutex> compileLock = vulkan->LockShaderCompile();
 	double start = time_now_d();
 	VkPipeline vkpipeline;
 	VkResult result = vkCreateGraphicsPipelines(vulkan->GetDevice(), desc->pipelineCache, 1, &pipe, nullptr, &vkpipeline);
+	if (compileLock.owns_lock()) {
+		compileLock.unlock();
+	}
 
 	double now = time_now_d();
 	double taken_ms_since_scheduling = (now - scheduleTime) * 1000.0;
@@ -285,6 +289,10 @@ public:
 
 	void Run() override {
 		for (auto &task : tasks_) {
+			if (cancel_.load()) {
+				task.pipeline->pipeline[(size_t)task.rpType]->Post(VK_NULL_HANDLE);
+				continue;
+			}
 			task.pipeline->Create(vulkan_, task.compatibleRenderPass, task.rpType, task.sampleCount, task.scheduleTime, task.countToCompile);
 		}
 		tasksInFlight_.fetch_sub(1);
@@ -298,6 +306,9 @@ public:
 	// Returns the maximum value of tasks in flight seen during the wait.
 	static int WaitForAll();
 	static std::atomic<int> tasksInFlight_;
+	// Set while shutting down: the compiles left in the queue are skipped. On PowerVR they run one at a time,
+	// and waiting for all of them has been slow enough to ANR.
+	static std::atomic<bool> cancel_;
 };
 
 int CreateMultiPipelinesTask::WaitForAll() {
@@ -313,6 +324,7 @@ int CreateMultiPipelinesTask::WaitForAll() {
 }
 
 std::atomic<int> CreateMultiPipelinesTask::tasksInFlight_;
+std::atomic<bool> CreateMultiPipelinesTask::cancel_;
 
 VulkanRenderManager::VulkanRenderManager(VulkanContext *vulkan, bool useThread, HistoryBuffer<FrameTimeData, FRAME_TIME_HISTORY_LENGTH> &frameTimeHistory)
 	: vulkan_(vulkan), queueRunner_(vulkan),
@@ -323,14 +335,15 @@ VulkanRenderManager::VulkanRenderManager(VulkanContext *vulkan, bool useThread, 
 	useRenderThread_(useThread),
 	frameTimeHistory_(frameTimeHistory)
 {
-	inflightFramesAtStart_ = vulkan_->GetInflightFrames();
-
 	// For present timing experiments. Disabled for now.
 	measurePresentTime_ = false;
 
 	frameDataShared_.Init(vulkan, useThread, measurePresentTime_);
 
-	for (int i = 0; i < inflightFramesAtStart_; i++) {
+	// All of them, not just the current inflight frame count: that can go up later (on the next
+	// CreateBackbuffers after SetInflightFrames), and the VulkanContext keeps its count across render
+	// managers.
+	for (int i = 0; i < VulkanContext::MAX_INFLIGHT_FRAMES; i++) {
 		frameData_[i].Init(vulkan, i);
 	}
 
@@ -347,7 +360,12 @@ bool VulkanRenderManager::CreateBackbuffers() {
 
 	if (vulkan_->HasRealSwapchain() || vulkan_->GetPresentation()) {
 		if (!CreateSwapchainViewsAndDepth(cmdInit, &postInitBarrier_, frameDataShared_)) {
-			return false;
+			if (vulkan_->GetPresentation()) {
+				return false;
+			}
+			// Carry on without images, as if minimized. The threads have to run, and the skipped frames make us
+			// try with a new swapchain.
+			frameDataShared_.swapchainImageCount_ = 0;
 		}
 	}
 
@@ -425,6 +443,13 @@ bool VulkanRenderManager::CreateSwapchainViewsAndDepth(VkCommandBuffer cmdInit, 
 			ERROR_LOG(Log::G3D, "vkGetSwapchainImagesKHR failed");
 			return false;
 		}
+		for (VkImage image : swapchainImages) {
+			// Android gives us these for a swapchain that has been replaced or has failed to present.
+			if (image == VK_NULL_HANDLE) {
+				ERROR_LOG(Log::G3D, "vkGetSwapchainImagesKHR returned a null image");
+				return false;
+			}
+		}
 	}
 
 	for (uint32_t i = 0; i < frameDataShared.swapchainImageCount_; i++) {
@@ -485,7 +510,7 @@ void VulkanRenderManager::StartThreads() {
 }
 
 // MUST be called from emuthread!
-void VulkanRenderManager::StopThreads() {
+void VulkanRenderManager::StopThreads(bool cancelPendingCompiles) {
 	INFO_LOG(Log::G3D, "VulkanRenderManager::StopThreads");
 	// Make sure we don't have an open non-backbuffer render pass
 	if (curRenderStep_ && curRenderStep_->render.framebuffer != nullptr) {
@@ -533,7 +558,11 @@ void VulkanRenderManager::StopThreads() {
 	}
 
 	INFO_LOG(Log::G3D, "Vulkan compiler thread joined. Now wait for any straggling compile tasks. runCompileThread_ = %d", (int)runCompileThread_);
+	if (cancelPendingCompiles) {
+		CreateMultiPipelinesTask::cancel_ = true;
+	}
 	CreateMultiPipelinesTask::WaitForAll();
+	CreateMultiPipelinesTask::cancel_ = false;
 
 	{
 		std::unique_lock<std::mutex> lock(compileQueueMutex_);
@@ -793,7 +822,7 @@ VulkanRenderManager::~VulkanRenderManager() {
 
 	VkDevice device = vulkan_->GetDevice();
 	frameDataShared_.Destroy(vulkan_);
-	for (int i = 0; i < inflightFramesAtStart_; i++) {
+	for (int i = 0; i < VulkanContext::MAX_INFLIGHT_FRAMES; i++) {
 		frameData_[i].Destroy(vulkan_);
 	}
 	queueRunner_.DestroyDeviceObjects();
@@ -828,11 +857,17 @@ void VulkanRenderManager::CompileThreadFunc() {
 		// Those with the same pairs of shaders should be on the same thread, at least on NVIDIA.
 		// I don't think PowerVR cares though, it doesn't seem to reuse information between the compiles,
 		// so we might want a different splitting algorithm there.
+		// If they can't compile in parallel anyway, use a single task, to not block a lot of worker threads.
+		const bool singleTask = vulkan_->SerializeShaderCompiles();
 		for (auto &entry : toCompile) {
 			switch (entry.type) {
 			case CompileQueueEntry::Type::GRAPHICS:
 			{
-				map[std::make_pair(entry.graphics->desc->vertexShader, entry.graphics->desc->fragmentShader)].push_back(
+				std::pair<Promise<VkShaderModule> *, Promise<VkShaderModule> *> key{};
+				if (!singleTask) {
+					key = std::make_pair(entry.graphics->desc->vertexShader, entry.graphics->desc->fragmentShader);
+				}
+				map[key].push_back(
 					SinglePipelineTask{
 						entry.graphics,
 						entry.compatibleRenderPass,
@@ -1144,6 +1179,10 @@ VKRGraphicsPipeline *VulkanRenderManager::CreateGraphicsPipeline(VKRGraphicsPipe
 		return nullptr;
 	}
 
+	if (sampleShadingBroken_) {
+		pipelineFlags &= ~PipelineFlags::WANTS_SAMPLE_SHADING;
+	}
+
 	VKRGraphicsPipeline *pipeline = new VKRGraphicsPipeline(pipelineFlags, tag);
 	pipeline->desc = desc;
 	pipeline->desc->AddRef();
@@ -1294,11 +1333,9 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 		}
 		if (depthLoad == VKRRenderPassLoadAction::CLEAR) {
 			clearMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
-			curPipelineFlags_ |= PipelineFlags::USES_DEPTH_STENCIL;
 		}
 		if (stencilLoad == VKRRenderPassLoadAction::CLEAR) {
 			clearMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
-			curPipelineFlags_ |= PipelineFlags::USES_DEPTH_STENCIL;
 		}
 
 		// If we need a clear and the previous step has commands already, it's best to just add a clear and keep going.
@@ -1317,7 +1354,10 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 					curStepHasScissor_ = true;
 				}
 			}
-			if (clearMask != 0) {
+			if (clearMask != 0 && !MergeDepthStencilClear(clearMask, clearDepth, clearStencil)) {
+				if (depthLoad == VKRRenderPassLoadAction::CLEAR || stencilLoad == VKRRenderPassLoadAction::CLEAR) {
+					curPipelineFlags_ |= PipelineFlags::USES_DEPTH_STENCIL;
+				}
 				VkRenderData data{ VKRRenderCommand::CLEAR };
 				data.clear.clearColor = clearColor;
 				data.clear.clearZ = clearDepth;
@@ -1364,10 +1404,13 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 		} else if (depthLoad == VKRRenderPassLoadAction::DONT_CARE) {
 			depthLoad = stencilLoad;
 		} else if (stencilLoad == VKRRenderPassLoadAction::CLEAR) {
-			depthLoad = stencilLoad;
+			// Depth is KEEP: keep both, and clear the stencil in the pass. Clearing both wiped the depth that the
+			// stencil upload (StencilFromAlpha) keeps, and Silent Hill: Shattered Memories' flashlight, an EQUAL
+			// redraw over it, then failed everywhere on Mali.
+			stencilLoad = depthLoad;
 			lateClearMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
 		} else if (depthLoad == VKRRenderPassLoadAction::CLEAR) {
-			stencilLoad = depthLoad;
+			depthLoad = stencilLoad;
 			lateClearMask |= VK_IMAGE_ASPECT_DEPTH_BIT;
 		}
 	}
@@ -1431,7 +1474,7 @@ void VulkanRenderManager::BindFramebufferAsRenderTarget(VKRFramebuffer *fb, VKRR
 		}
 	}
 
-	if (colorLoad == VKRRenderPassLoadAction::CLEAR || depthLoad == VKRRenderPassLoadAction::CLEAR || stencilLoad == VKRRenderPassLoadAction::CLEAR) {
+	if (colorLoad == VKRRenderPassLoadAction::CLEAR || depthLoad == VKRRenderPassLoadAction::CLEAR || stencilLoad == VKRRenderPassLoadAction::CLEAR || lateClearMask != 0) {
 		curRenderArea_.SetRect(0, 0, curWidth_, curHeight_);
 	}
 
@@ -1459,29 +1502,7 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 		return false;
 	}
 
-	for (int i = (int)steps_.size() - 1; i >= 0; i--) {
-		if (steps_[i]->stepType == VKRStepType::RENDER && steps_[i]->render.framebuffer == src) {
-			steps_[i]->render.numReads++;
-			break;
-		}
-	}
-
-	EndCurRenderStep();
-
-	VKRStep *step = new VKRStep{ VKRStepType::READBACK };
-	step->readback.aspectMask = aspectBits;
-	step->readback.src = src;
-	step->readback.srcRect.offset = { x, y };
-	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
-	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
-	step->dependencies.insert(src);
-	step->tag = tag;
-	steps_.push_back(step);
-
-	if (mode == Draw::ReadbackMode::BLOCK) {
-		FlushSync();
-	}
-
+	// Work out the format first: a backbuffer we can't read must fail before the render pass is ended.
 	Draw::DataFormat srcFormat = Draw::DataFormat::UNDEFINED;
 	if (aspectBits & VK_IMAGE_ASPECT_COLOR_BIT) {
 		if (src) {
@@ -1516,6 +1537,29 @@ bool VulkanRenderManager::CopyFramebufferToMemory(VKRFramebuffer *src, VkImageAs
 		}
 	} else {
 		_assert_(false);
+	}
+
+	for (int i = (int)steps_.size() - 1; i >= 0; i--) {
+		if (steps_[i]->stepType == VKRStepType::RENDER && steps_[i]->render.framebuffer == src) {
+			steps_[i]->render.numReads++;
+			break;
+		}
+	}
+
+	EndCurRenderStep();
+
+	VKRStep *step = new VKRStep{ VKRStepType::READBACK };
+	step->readback.aspectMask = aspectBits;
+	step->readback.src = src;
+	step->readback.srcRect.offset = { x, y };
+	step->readback.srcRect.extent = { (uint32_t)w, (uint32_t)h };
+	step->readback.delayed = mode == Draw::ReadbackMode::OLD_DATA_OK;
+	step->dependencies.insert(src);
+	step->tag = tag;
+	steps_.push_back(step);
+
+	if (mode == Draw::ReadbackMode::BLOCK) {
+		FlushSync();
 	}
 
 	// Need to call this after FlushSync so the pixels are guaranteed to be ready in CPU-accessible VRAM.
@@ -1630,7 +1674,12 @@ void VulkanRenderManager::Clear(uint32_t clearColor, float clearZ, int clearSten
 		// In case there were commands already.
 		curRenderStep_->render.numDraws = 0;
 		RemoveDrawCommands(&curRenderStep_->commands);
+	} else if (MergeDepthStencilClear(clearMask, clearZ, clearStencil)) {
+		// Done.
 	} else {
+		if ((clearMask & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) && curRenderStep_->render.framebuffer && curRenderStep_->render.framebuffer->HasDepth()) {
+			curPipelineFlags_ |= PipelineFlags::USES_DEPTH_STENCIL;
+		}
 		VkRenderData data{ VKRRenderCommand::CLEAR };
 		data.clear.clearColor = clearColor;
 		data.clear.clearZ = clearZ;
@@ -1640,6 +1689,36 @@ void VulkanRenderManager::Clear(uint32_t clearColor, float clearZ, int clearSten
 	}
 
 	curRenderArea_.SetRect(0, 0, curWidth_, curHeight_);
+}
+
+// A depth/stencil clear in the middle of a pass where nothing has touched depth or stencil yet can still go in the
+// load op. Besides being faster than vkCmdClearAttachments, this avoids a GPU fault on the Adreno 506 (driver 1.0.20),
+// which drops the rest of the submission after a draw followed by a stencil-only vkCmdClearAttachments. Ridge Racer 2
+// does that when setting up a framebuffer it later reads a CLUT from.
+bool VulkanRenderManager::MergeDepthStencilClear(int clearMask, float clearZ, int clearStencil) {
+	if (!curRenderStep_ || (clearMask & VK_IMAGE_ASPECT_COLOR_BIT) || (curPipelineFlags_ & PipelineFlags::USES_DEPTH_STENCIL)) {
+		return false;
+	}
+	if (!curRenderStep_->render.framebuffer || !curRenderStep_->render.framebuffer->HasDepth()) {
+		return false;
+	}
+	VKRRenderPassLoadAction depthLoad = (clearMask & VK_IMAGE_ASPECT_DEPTH_BIT) ? VKRRenderPassLoadAction::CLEAR : curRenderStep_->render.depthLoad;
+	VKRRenderPassLoadAction stencilLoad = (clearMask & VK_IMAGE_ASPECT_STENCIL_BIT) ? VKRRenderPassLoadAction::CLEAR : curRenderStep_->render.stencilLoad;
+	if (depthLoad != stencilLoad) {
+		// ARM wants these to match, see BindFramebufferAsRenderTarget. Not worth splitting hairs over.
+		return false;
+	}
+	if (clearMask & VK_IMAGE_ASPECT_DEPTH_BIT) {
+		curRenderStep_->render.clearDepth = clearZ;
+	}
+	if (clearMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
+		curRenderStep_->render.clearStencil = clearStencil;
+	}
+	curRenderStep_->render.depthLoad = depthLoad;
+	curRenderStep_->render.stencilLoad = stencilLoad;
+	curPipelineFlags_ |= PipelineFlags::USES_DEPTH_STENCIL;
+	curRenderArea_.SetRect(0, 0, curWidth_, curHeight_);
+	return true;
 }
 
 void VulkanRenderManager::CopyFramebuffer(VKRFramebuffer *src, VkRect2D srcRect, VKRFramebuffer *dst, VkOffset2D dstPos, VkImageAspectFlags aspectMask, const char *tag) {
@@ -1931,17 +2010,21 @@ void VulkanRenderManager::Run(VKRRenderThreadTask &task) {
 				// away from on Android or something.
 				outOfDateFrames_++;
 			} else if (res != VK_SUCCESS) {
-				_assert_msg_(false, "vkQueuePresentKHR failed! result=%s", VulkanResultToString(res));
+				// See AcquireNextImage.
+				_assert_msg_(res != VK_ERROR_DEVICE_LOST, "vkQueuePresentKHR failed! result=%s", VulkanResultToString(res));
+				ERROR_LOG(Log::G3D, "vkQueuePresentKHR failed! result=%s", VulkanResultToString(res));
+				outOfDateFrames_++;
 			} else {
 				// Success
 				outOfDateFrames_ = 0;
 			}
 		} else {
-			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE.
-			if (vulkan_->HasRealSwapchain()) {
+			// We only get here if vkAcquireNextImage returned VK_ERROR_OUT_OF_DATE, or timed out.
+			if (vulkan_->HasRealSwapchain() && !frameData.acquireTimedOut) {
 				outOfDateFrames_++;
 			}
 			frameData.skipSwap = false;
+			frameData.acquireTimedOut = false;
 		}
 		// Even when the main swapchain skipped this frame.
 		frameData.PresentExtraSwapchains(vulkan_);

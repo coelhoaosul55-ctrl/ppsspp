@@ -357,8 +357,9 @@ void VulkanQueueRunner::RunSteps(std::vector<VKRStep *> &steps, int curFrame, Fr
 					frameData.Submit(vulkan_, FrameSubmitType::Pending, frameDataShared);
 				}
 
-				// If the window is minimized and we don't have a swap chain, don't bother.
-				if (step.render.swapchain || frameDataShared.swapchainImageCount_ > 0) {
+				// If the window is minimized and we don't have a swap chain, don't bother. Creating the framebuffers
+				// for its images can fail too.
+				if (step.render.swapchain || (frameDataShared.swapchainImageCount_ > 0 && HasBackbuffers())) {
 					if (step.render.swapchain) {
 						perform = frameData.AcquireExtraSwapchain(vulkan_, step.render.swapchain);
 					} else if (!frameData.hasAcquired) {
@@ -1594,6 +1595,14 @@ VKRRenderPass *VulkanQueueRunner::PerformBindFramebufferAsRenderTarget(const VKR
 		rc.offset.y = rotated_rc.y;
 		rc.extent.width = rotated_rc.w;
 		rc.extent.height = rotated_rc.h;
+	}
+	// The area comes from the draws' scissors, which can reach past the framebuffer: Ridge Racer 2 scissors to 273
+	// lines on a 272 line buffer, and 272 wide on a 256 wide one. The render area must not (VUID-VkRenderPassBeginInfo-pNext-02852).
+	if (rc.offset.x + (int)rc.extent.width > w) {
+		rc.extent.width = std::max(0, w - rc.offset.x);
+	}
+	if (rc.offset.y + (int)rc.extent.height > h) {
+		rc.extent.height = std::max(0, h - rc.offset.y);
 	}
 
 	recordBarrier_.Flush(cmd);

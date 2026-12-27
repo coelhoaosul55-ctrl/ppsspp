@@ -301,6 +301,36 @@ bool ViewGroup::SubviewFocused(View *queryView) {
 	return false;
 }
 
+void ViewGroup::AutoRoundChildren(RoundCorners outerCorners, Orientation orientation, float spacing) {
+	// Easy case first: There's spacing, just apply round corners to all subviews.
+	if (spacing > 0.0f) {
+		for (View *view : views_) {
+			view->SetRoundCorners(outerCorners);
+		}
+		return;
+	}
+
+	// Harder: There's no space, so only the first and last view will get rounded corners.
+	bool seenVisible = false;
+	View *lastVisible = nullptr;
+	for (View *view : views_) {
+		if (view->GetVisibility() == V_GONE) {
+			continue;
+		}
+		if (!seenVisible) {
+			// First visible view, round the leading edge.
+			view->SetRoundCorners((RoundCorners)((u32)(orientation == ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top) & (u32)outerCorners));
+			seenVisible = true;
+		} else {
+			view->SetRoundCorners(RoundCorners::None);
+		}
+		lastVisible = view;
+	}
+	if (lastVisible) {
+		lastVisible->SetRoundCorners(lastVisible->GetRoundCorners() | (RoundCorners)((u32)(orientation == ORIENT_HORIZONTAL ? RoundCorners::Right : RoundCorners::Bottom) & (u32)outerCorners));
+	}
+}
+
 // Directional focus moves, the way Android's FocusFinder (and the W3C spatial navigation draft)
 // do them. Only views that lie in the direction of the move are candidates. Of those, one that the
 // origin's "beam" (its extent across the direction of the move) hits beats one off to the side,
@@ -674,7 +704,9 @@ void LinearLayout::Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec v
 		}
 	}
 
-	weightZeroSum += spacing_ * (numVisible - 1);
+	if (numVisible > 1) {
+		weightZeroSum += spacing_ * (numVisible - 1);
+	}
 
 	// Alright, got the sum. Let's take the remaining space after the fixed-size views,
 	// and distribute among the weighted ones.
@@ -854,33 +886,7 @@ void LinearLayout::Layout() {
 // Ignores invisible views.
 void LinearLayout::SetRoundCorners(RoundCorners outerCorners) {
 	roundCorners_ = outerCorners;
-	// Easy case first: There's spacing, just apply round corners to all subviews.
-	if (spacing_ > 0.0f) {
-		for (View *view : views_) {
-			view->SetRoundCorners(outerCorners);
-		}
-		return;
-	}
-
-	// Harder: There's no space, so only the first and last view will get rounded corners.
-	bool seenVisible = false;
-	View *lastVisible = nullptr;
-	for (View *view : views_) {
-		if (view->GetVisibility() == V_GONE) {
-			continue;
-		}
-		if (!seenVisible) {
-			// First visible view, round the leading edge.
-			view->SetRoundCorners((RoundCorners)((u32)(orientation_ == ORIENT_HORIZONTAL ? RoundCorners::Left : RoundCorners::Top) & (u32)outerCorners));
-			seenVisible = true;
-		} else {
-			view->SetRoundCorners(RoundCorners::None);
-		}
-		lastVisible = view;
-	}
-	if (lastVisible) {
-		lastVisible->SetRoundCorners(lastVisible->GetRoundCorners() | (RoundCorners)((u32)(orientation_ == ORIENT_HORIZONTAL ? RoundCorners::Right : RoundCorners::Bottom) & (u32)outerCorners));
-	}
+	AutoRoundChildren(outerCorners, orientation_, spacing_);
 }
 
 std::string LinearLayoutList::DescribeText() const {
@@ -1054,6 +1060,11 @@ void FlowLayout::Layout() {
 	}
 }
 
+void FlowLayout::SetRoundCorners(RoundCorners outerCorners) {
+	roundCorners_ = outerCorners;
+	AutoRoundChildren(outerCorners, ORIENT_HORIZONTAL, spacing_);
+}
+
 void AnchorLayout::Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec vert) {
 	MeasureBySpec(layoutParams_->width, 0.0f, horiz, &measuredWidth_);
 	MeasureBySpec(layoutParams_->height, 0.0f, vert, &measuredHeight_);
@@ -1109,6 +1120,22 @@ void AnchorLayout::MeasureViews(const UIContext &dc, MeasureSpec horiz, MeasureS
 			}
 			if (height >= 0) {
 				specH = MeasureSpec(EXACTLY, height);
+			}
+
+			// Without overflow, a view anchored to one edge only gets the space between that edge and the opposite one.
+			if (!overflow_ && !(params->centering & Centering::Horizontal) && specW.type == AT_MOST) {
+				if (params->left > NONE) {
+					specW.size = std::max(0.0f, specW.size - params->left);
+				} else if (params->right > NONE) {
+					specW.size = std::max(0.0f, specW.size - params->right);
+				}
+			}
+			if (!overflow_ && !(params->centering & Centering::Vertical) && specH.type == AT_MOST) {
+				if (params->top > NONE) {
+					specH.size = std::max(0.0f, specH.size - params->top);
+				} else if (params->bottom > NONE) {
+					specH.size = std::max(0.0f, specH.size - params->bottom);
+				}
 			}
 		}
 
@@ -1180,7 +1207,7 @@ void AnchorLayout::Layout() {
 }
 
 GridLayout::GridLayout(GridLayoutSettings settings, LayoutParams *layoutParams)
-	: ViewGroup(layoutParams), settings_(settings) {}
+	: ViewGroup(layoutParams), settings_(settings), columnWidth_(settings.columnWidth) {}
 
 // Grid children are mostly given LinearLayoutParams, so take the margins from those too.
 static Margins GetGridChildMargins(const View *view) {
@@ -1201,8 +1228,6 @@ void GridLayout::Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec ver
 	int numItems = 0;
 	for (size_t i = 0; i < views_.size(); i++) {
 		if (views_[i]->GetVisibility() != V_GONE) {
-			const Margins margins = GetGridChildMargins(views_[i]);
-			views_[i]->Measure(dc, MeasureSpec(measureType, settings_.columnWidth - margins.horiz()), MeasureSpec(measureType, settings_.rowHeight - margins.vert()));
 			numItems++;
 		}
 	}
@@ -1212,11 +1237,33 @@ void GridLayout::Measure(const UIContext &dc, MeasureSpec horiz, MeasureSpec ver
 	MeasureBySpec(layoutParams_->width, maxWidth, horiz, &measuredWidth_);
 
 	// Okay, got the width we are supposed to adjust to. Now we can calculate the number of columns.
-	numColumns_ = (measuredWidth_ - padding_.horiz() + settings_.spacing) / (settings_.columnWidth + settings_.spacing);
+	const float availWidth = measuredWidth_ - padding_.horiz();
+	numColumns_ = (int)(availWidth + settings_.spacing) / (settings_.columnWidth + settings_.spacing);
 	if (numColumns_ <= 0) numColumns_ = 1;
+	columnWidth_ = settings_.columnWidth;
+	if (settings_.squeezeColumns && numColumns_ < 3) {
+		int squeezed = 1;
+		if (availWidth > 2.0f * settings_.columnWidth) {
+			squeezed = 3;
+		} else if (availWidth > 1.333f * settings_.columnWidth) {
+			squeezed = 2;
+		}
+		if (squeezed > numColumns_) {
+			numColumns_ = squeezed;
+			columnWidth_ = std::min(settings_.columnWidth, (int)(availWidth - settings_.spacing * (numColumns_ - 1)) / numColumns_);
+		}
+	}
+
+	for (size_t i = 0; i < views_.size(); i++) {
+		if (views_[i]->GetVisibility() != V_GONE) {
+			const Margins margins = GetGridChildMargins(views_[i]);
+			views_[i]->Measure(dc, MeasureSpec(measureType, columnWidth_ - margins.horiz()), MeasureSpec(measureType, settings_.rowHeight - margins.vert()));
+		}
+	}
+
 	int numRows = (numItems + (numColumns_ - 1)) / numColumns_;
 
-	float estimatedHeight = (settings_.rowHeight + settings_.spacing) * numRows + padding_.vert();
+	float estimatedHeight = (settings_.rowHeight + settings_.spacing) * numRows - settings_.spacing + padding_.vert();
 
 	MeasureBySpec(layoutParams_->height, estimatedHeight, vert, &measuredHeight_);
 }
@@ -1235,7 +1282,7 @@ void GridLayout::Layout() {
 
 		itemBounds.x = bounds_.x + x;
 		itemBounds.y = bounds_.y + y;
-		itemBounds.w = settings_.columnWidth;
+		itemBounds.w = columnWidth_;
 		itemBounds.h = settings_.rowHeight;
 
 		ApplyGravity(itemBounds, GetGridChildMargins(views_[i]),

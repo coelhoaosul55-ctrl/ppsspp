@@ -290,7 +290,7 @@ ScreenRenderFlags ScreenManager::Render(std::function<void()> afterPreRender) {
 		if (!swapchain) {
 			continue;
 		}
-		draw_->BindFramebufferAsRenderTarget(swapchain, {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR}, "Output");
+		draw_->BindFramebufferAsRenderTarget(swapchain, {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "Output");
 		int w, h;
 		draw_->GetFramebufferDimensions(swapchain, &w, &h);
 		// Only with a render target bound, since it sets the scissor. That's to the primary's size, so ours goes after.
@@ -320,7 +320,7 @@ ScreenRenderFlags ScreenManager::Render(std::function<void()> afterPreRender) {
 	}
 
 	// Now, start the final render pass. This is now the ONLY place where binding the backbuffer is allowed.
-	draw_->BindFramebufferAsRenderTarget(draw_->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR}, "BackBuffer");
+	draw_->BindFramebufferAsRenderTarget(draw_->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "BackBuffer");
 	getUIContext()->BeginFrame();
 
 	const Draw::Viewport viewport{0.0f, 0.0f, (float)g_display.pixel_xres, (float)g_display.pixel_yres, 0.0f, 1.0f};
@@ -532,6 +532,13 @@ void ScreenManager::processFinishDialog() {
 		bool erased = false;
 		for (size_t i = 0; i < stack_.size(); ++i) {
 			if (stack_[i].screen == finished) {
+				// It was on top when it finished, so popups above it were opened after that (a tap queued in the
+				// same frame as Back). Their callbacks point at it, so they go with it.
+				while (i + 1 < stack_.size() && (stack_[i + 1].flags & LAYER_TRANSPARENT)) {
+					WARN_LOG(Log::UI, "Closing a popup opened by a screen that had already finished");
+					delete stack_[i + 1].screen;
+					stack_.erase(stack_.begin() + i + 1);
+				}
 				stack_[i].screen->focusChanged(ScreenFocusChange::FOCUS_LOST_TOP);
 				stack_.erase(stack_.begin() + i);
 				erased = true;

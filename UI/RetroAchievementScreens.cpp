@@ -44,7 +44,10 @@ AudioFileChooser::AudioFileChooser(RequesterToken token, std::string *value, std
 		float achievementVolume = Volume100ToMultiplier(g_Config.iAchievementVolume);
 		g_BackgroundAudio.SFX().Play(sound_, achievementVolume);
 	});
-	Add(new FileChooserChoice(token, value, title, BrowseFileType::SOUND_EFFECT, new LinearLayoutParams(1.0f)))->OnChange.Add([sound, value](UI::EventParams &e) {
+	// The file chooser has already written the new path by the time it tells us, so this is what to go
+	// back to (and what's still loaded) if the new file gets rejected.
+	std::shared_ptr<std::string> accepted = std::make_shared<std::string>(*value);
+	Add(new FileChooserChoice(token, value, title, BrowseFileType::SOUND_EFFECT, new LinearLayoutParams(1.0f)))->OnChange.Add([sound, value, accepted](UI::EventParams &e) {
 		std::string path = e.s;
 		Sample *sample = Sample::Load(path);
 		if (sample) {
@@ -53,20 +56,22 @@ AudioFileChooser::AudioFileChooser(RequesterToken token, std::string *value, std
 				auto au = GetI18NCategory(I18NCat::AUDIO);
 				g_OSD.Show(OSDType::MESSAGE_ERROR, au->T("Audio file is too long. Maximum duration is 5 seconds."));
 				delete sample;
-				value->clear();
+				*value = *accepted;
 				return;
 			}
 			g_BackgroundAudio.SFX().UpdateSample(sound, sample);
+			*accepted = *value;
 		} else {
 			auto au = GetI18NCategory(I18NCat::AUDIO);
 			g_OSD.Show(OSDType::MESSAGE_ERROR, au->T("Audio file format not supported. Must be WAV or MP3."));
-			value->clear();
+			*value = *accepted;
 		}
 	});
 	Choice *trash = new Choice(ImageID("I_TRASHCAN"), new LinearLayoutParams(ITEM_HEIGHT, ITEM_HEIGHT));
-	trash->OnClick.Add([sound, value](UI::EventParams &) {
+	trash->OnClick.Add([sound, value, accepted](UI::EventParams &) {
 		g_BackgroundAudio.SFX().UpdateSample(sound, nullptr);
 		value->clear();
+		accepted->clear();
 	});
 	Add(trash);
 	trash->SetEnabledFunc([value]() {
@@ -139,8 +144,24 @@ void CreateAchievementsTab(UI::ViewGroup *achievements, const SubsetInfo &subset
 }
 
 RetroAchievementsListScreen::RetroAchievementsListScreen(const Path &gamePath) : UITabbedBaseDialogScreen(gamePath) {
+	gameDataGeneration_ = Achievements::GameDataGeneration();
 	list_ = rc_client_create_achievement_list(Achievements::GetClient(),
 		GetListFilter(), RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+}
+
+void RetroAchievementsListScreen::update() {
+	UITabbedBaseDialogScreen::update();
+	// A reset, a disc change or a logout freed the game data that list_ points into.
+	const int generation = Achievements::GameDataGeneration();
+	if (generation != gameDataGeneration_) {
+		gameDataGeneration_ = generation;
+		if (list_) {
+			rc_client_destroy_achievement_list(list_);
+		}
+		list_ = rc_client_create_achievement_list(Achievements::GetClient(),
+			GetListFilter(), RC_CLIENT_ACHIEVEMENT_LIST_GROUPING_PROGRESS);
+		RecreateViews();
+	}
 }
 
 RetroAchievementsListScreen::~RetroAchievementsListScreen() {
@@ -163,6 +184,9 @@ void RetroAchievementsListScreen::CreateLeaderboardsTab(UI::ViewGroup *viewGroup
 
 	std::vector<const rc_client_leaderboard_t *> leaderboards;
 	rc_client_leaderboard_list_t *list = rc_client_create_leaderboard_list(Achievements::GetClient(), RC_CLIENT_LEADERBOARD_LIST_GROUPING_NONE);
+	if (!list) {
+		return;
+	}
 	for (uint32_t i = 0; i < list->num_buckets; i++) {
 		const rc_client_leaderboard_bucket_t &bucket = list->buckets[i];
 		for (uint32_t j = 0; j < bucket.num_leaderboards; j++) {
@@ -195,7 +219,9 @@ void RetroAchievementsListScreen::CreateTabs() {
 	std::map<uint32_t, SubsetInfo> bucketsBySubset;
 	const rc_client_game_t *client_game = rc_client_get_game_info(Achievements::GetClient());
 
-	for (uint32_t i = 0; i < list_->num_buckets; i++) {
+	// No list without a client (after a shutdown).
+	const uint32_t numBuckets = list_ ? list_->num_buckets : 0;
+	for (uint32_t i = 0; i < numBuckets; i++) {
 		const rc_client_achievement_bucket_t &bucket = list_->buckets[i];
 		if (!bucket.num_achievements) {
 			continue;
@@ -243,7 +269,7 @@ void RetroAchievementsListScreen::CreateTabs() {
 
 RetroAchievementsLeaderboardScreen::~RetroAchievementsLeaderboardScreen() {
 	if (pendingAsyncCall_) {
-		rc_client_abort_async(Achievements::GetClient(), pendingAsyncCall_);
+		Achievements::AbortAsync(pendingAsyncClientID_, pendingAsyncCall_);
 	}
 	Poll();  // Gets rid of pendingEntryList_.
 	if (entryList_) {
@@ -252,7 +278,7 @@ RetroAchievementsLeaderboardScreen::~RetroAchievementsLeaderboardScreen() {
 }
 
 RetroAchievementsLeaderboardScreen::RetroAchievementsLeaderboardScreen(const Path &gamePath, int leaderboardID)
-	: UITabbedBaseDialogScreen(gamePath), leaderboardID_(leaderboardID) {
+	: UITabbedBaseDialogScreen(gamePath), leaderboardID_(leaderboardID), gameDataGeneration_(Achievements::GameDataGeneration()) {
 	FetchEntries();
 }
 
@@ -262,7 +288,7 @@ void RetroAchievementsLeaderboardScreen::FetchEntries() {
 		// rc_client frees the handle after this returns, so it must not be aborted later.
 		thiz->pendingAsyncCall_ = nullptr;
 		if (result != RC_OK) {
-			g_OSD.Show(OSDType::MESSAGE_ERROR, error_message, 10.0f);
+			g_OSD.Show(OSDType::MESSAGE_ERROR, error_message ? error_message : "", 10.0f);
 			return;
 		}
 		if (thiz->pendingEntryList_) {
@@ -273,13 +299,14 @@ void RetroAchievementsLeaderboardScreen::FetchEntries() {
 
 	// An aborted request doesn't call back, so only the latest request can reach the callback.
 	if (pendingAsyncCall_) {
-		rc_client_abort_async(Achievements::GetClient(), pendingAsyncCall_);
+		Achievements::AbortAsync(pendingAsyncClientID_, pendingAsyncCall_);
 		pendingAsyncCall_ = nullptr;
 	}
 
 	// Store the handle so the destructor can abort it if we're closed before the
 	// response arrives - without this, the callback above would run later against
 	// a freed `this`.
+	pendingAsyncClientID_ = Achievements::GetClientID();
 	if (nearMe_) {
 		pendingAsyncCall_ = rc_client_begin_fetch_leaderboard_entries_around_user(Achievements::GetClient(), leaderboardID_, 10, callback, this);
 	} else {
@@ -297,8 +324,12 @@ void RetroAchievementsLeaderboardScreen::CreateTabs() {
 	}
 
 	using namespace UI;
-	AddTab("AchievementsLeaderboard", leaderboard->title, [this, leaderboard](UI::LinearLayout *parent) {
-		CreateLeaderboardTab(parent, leaderboard);
+	// The tab is created later, so look the leaderboard up again then.
+	AddTab("AchievementsLeaderboard", leaderboard->title, [this](UI::LinearLayout *parent) {
+		const rc_client_leaderboard_t *leaderboard = rc_client_get_leaderboard_info(Achievements::GetClient(), leaderboardID_);
+		if (leaderboard) {
+			CreateLeaderboardTab(parent, leaderboard);
+		}
 	});
 }
 
@@ -347,6 +378,11 @@ void RetroAchievementsLeaderboardScreen::Poll() {
 void RetroAchievementsLeaderboardScreen::update() {
 	UITabbedBaseDialogScreen::update();
 	Poll();
+	const int generation = Achievements::GameDataGeneration();
+	if (generation != gameDataGeneration_) {
+		gameDataGeneration_ = generation;
+		RecreateViews();
+	}
 }
 
 RetroAchievementsSettingsScreen::~RetroAchievementsSettingsScreen() = default;
@@ -390,7 +426,7 @@ void RetroAchievementsSettingsScreen::CreateAccountTab(UI::ViewGroup *viewGroup)
 	ChoiceGroupList *groups = viewGroup->Add(new ChoiceGroupList());
 
 	if (!g_Config.bAchievementsEnable) {
-		viewGroup->Add(new NoticeView(NoticeLevel::INFO, ac->T("Achievements are disabled"), "", new LinearLayoutParams(Margins(5))));
+		groups->Add(new NoticeView(NoticeLevel::INFO, ac->T("Achievements are disabled"), "", new LinearLayoutParams(Margins(5))))->SetRoundCorners();
 	} else if (Achievements::IsLoggedIn()) {
 		const rc_client_user_t *info = rc_client_get_user_info(Achievements::GetClient());
 
@@ -413,7 +449,7 @@ void RetroAchievementsSettingsScreen::CreateAccountTab(UI::ViewGroup *viewGroup)
 
 
 		if (Achievements::LoginProblems(&errorMessage)) {
-			viewGroup->Add(new NoticeView(NoticeLevel::WARN, ac->T("Failed logging in to RetroAchievements"), errorMessage));
+			groups->Add(new NoticeView(NoticeLevel::WARN, ac->T("Failed logging in to RetroAchievements"), errorMessage))->SetRoundCorners();
 			ChoiceGroup *actions = groups->Add(new ChoiceGroup());
 			actions->Add(new Choice(di->T("Log out")))->OnClick.Add([](UI::EventParams &) -> void {
 				Achievements::Logout();
@@ -577,7 +613,6 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
 		background.color = (background.color & 0xFF000000) | 0x706060;
 	}
 
-	int iconState = achievement->state;
 
 	background.color = alphaMul(background.color, alpha);
 	uint32_t fgColor = alphaMul(dc.GetTheme().itemStyle.fgColor, alpha);
@@ -601,16 +636,17 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
 		dc.DrawRectDropShadow(bounds, 12.0f, 0.7f * alpha);
 		dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius * 0.75f);
 	} else {
-		dc.FillRect(background, bounds);
+		dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius * 0.75f);
 	}
 
 	dc.Flush();
 	dc.Begin();
 
-
 	char temp[512];
 
 	auto ac = GetI18NCategory(I18NCat::ACHIEVEMENTS);
+
+	int iconState = achievement->state;
 
 	switch (style) {
 	case AchievementRenderStyle::LISTED:
@@ -680,17 +716,22 @@ void RenderAchievement(UIContext &dc, const rc_client_achievement_t *achievement
 	dc.PopScissor();
 }
 
+const float leftPad = 8.0f;
+const float iconPad = 8.0f;
+const float rightPad = 8.0f;
+
 static void MeasureGameAchievementSummary(const UIContext &dc, std::string_view title, float maxWidth, float *w, float *h, uint32_t subsetId) {
 	std::string description = Achievements::GetGameAchievementSummary(subsetId);
 
 	float iconSpace = 64.0f;
-	float availableWidth = maxWidth - iconSpace - 5.0f - 5.0f - 8.0f;
+	// The width RenderGameAchievementSummary draws the texts in.
+	float availableWidth = maxWidth - iconSpace - leftPad - iconPad - rightPad;
 
 	float titleWidth, titleHeight;
 	dc.MeasureTextRect(dc.GetTheme().uiFont, 1.0f, 1.0f, title, availableWidth, &titleWidth, &titleHeight, FLAG_ELLIPSIZE_TEXT);
 	dc.MeasureTextRect(dc.GetTheme().uiFontSmall, 1.0f, 1.0f, description, availableWidth, w, h, FLAG_WRAP_TEXT);
-	*h += 8.0f + titleHeight;
-	*w += 8.0f;
+	*h += 8.0f + 8.0f + titleHeight;
+	*w += leftPad + iconPad + rightPad;
 }
 
 static void RenderGameAchievementSummary(UIContext &dc, const Bounds &bounds, float alpha, const rc_client_game_t *gameInfo, uint32_t subsetId) {
@@ -700,19 +741,19 @@ static void RenderGameAchievementSummary(UIContext &dc, const Bounds &bounds, fl
 	background.color = alphaMul(background.color, alpha);
 	uint32_t fgColor = colorAlpha(dc.GetTheme().itemStyle.fgColor, alpha);
 
-	float iconSpace = 64.0f;
+	const float iconSpace = 64.0f;
 	dc.Flush();
 
 	dc.Begin();
-	dc.FillRect(background, bounds);
+	dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius);
 
 	dc.SetFontScale(1.0f, 1.0f);
 
-	dc.DrawTextRect(dc.GetTheme().uiFont, gameInfo->title, bounds.Inset(iconSpace + 5.0f, 2.0f, 5.0f, 5.0f), fgColor, ALIGN_TOPLEFT | FLAG_ELLIPSIZE_TEXT);
+	dc.DrawTextRect(dc.GetTheme().uiFont, gameInfo->title, bounds.Inset(leftPad + iconSpace + iconPad, 2.0f, 5.0f, 5.0f), fgColor, ALIGN_TOPLEFT | FLAG_ELLIPSIZE_TEXT);
 
 	std::string description = Achievements::GetGameAchievementSummary(subsetId);
 
-	dc.DrawTextRect(dc.GetTheme().uiFontSmall, description, bounds.Inset(iconSpace + 5.0f, 38.0f, 5.0f, 5.0f), fgColor, ALIGN_TOPLEFT | FLAG_WRAP_TEXT);
+	dc.DrawTextRect(dc.GetTheme().uiFontSmall, description, bounds.Inset(leftPad + iconSpace + iconPad, 38.0f, 5.0f, 5.0f), fgColor, ALIGN_TOPLEFT | FLAG_WRAP_TEXT);
 
 	dc.Flush();
 
@@ -721,7 +762,7 @@ static void RenderGameAchievementSummary(UIContext &dc, const Bounds &bounds, fl
 
 		Achievements::DownloadImageIfMissing(imageUrl);
 		if (g_iconCache.BindIconTexture(&dc, imageUrl)) {
-			dc.Draw()->DrawTexRect(Bounds(bounds.x, bounds.y + (bounds.h - iconSpace) * 0.5f, iconSpace, iconSpace), 0.0f, 0.0f, 1.0f, 1.0f, whiteAlpha(alpha));
+			dc.Draw()->DrawTexRect(Bounds(bounds.x + leftPad, bounds.y + (bounds.h - iconSpace) * 0.5f, iconSpace, iconSpace), 0.0f, 0.0f, 1.0f, 1.0f, whiteAlpha(alpha));
 		}
 	}
 
@@ -747,7 +788,7 @@ static void RenderLeaderboardSummary(UIContext &dc, const rc_client_leaderboard_
 	dc.Flush();
 
 	dc.Begin();
-	dc.FillRect(background, bounds);
+	dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius);
 
 	dc.SetFontScale(1.0f, 1.0f);
 
@@ -795,7 +836,7 @@ static void RenderLeaderboardEntry(UIContext &dc, const rc_client_leaderboard_en
 	dc.Flush();
 
 	dc.Begin();
-	dc.FillRect(background, bounds);
+	dc.FillRoundRect(background, bounds, dc.GetTheme().choiceRoundRadius);
 
 	dc.SetFontScale(1.0f, 1.0f);
 
@@ -822,21 +863,24 @@ static void RenderLeaderboardEntry(UIContext &dc, const rc_client_leaderboard_en
 }
 
 void AchievementView::Draw(UIContext &dc) {
-	if (!achievement_) {
+	const rc_client_achievement_t *achievement = Achievement();
+	if (!achievement) {
 		return;
 	}
-	RenderAchievement(dc, achievement_, AchievementRenderStyle::LISTED, bounds_, 1.0f, 0.0f, 0.0f, HasFocus());
+	RenderAchievement(dc, achievement, AchievementRenderStyle::LISTED, bounds_, 1.0f, 0.0f, 0.0f, HasFocus());
 }
 
 void AchievementView::GetContentDimensions(const UIContext &dc, float &w, float &h) const {
-	if (!achievement_) {
+	const rc_client_achievement_t *achievement = Achievement();
+	if (!achievement) {
 		return;
 	}
-	MeasureAchievement(dc, achievement_, AchievementRenderStyle::LISTED, &w, &h);
+	MeasureAchievement(dc, achievement, AchievementRenderStyle::LISTED, &w, &h);
 }
 
 void AchievementView::ClickInternal() {
-	if (!achievement_) {
+	const rc_client_achievement_t *achievement = Achievement();
+	if (!achievement) {
 		return;
 	}
 	// In debug builds, clicking achievements will show them being unlocked (which may be a lie).
@@ -845,11 +889,11 @@ void AchievementView::ClickInternal() {
 	type++;
 	type = type % 5;
 	switch (type) {
-	case 0: g_OSD.ShowAchievementUnlocked((int)achievement_->id); break;
-	case 1: g_OSD.ShowAchievementProgress((int)achievement_->id, true); break;
-	case 2: g_OSD.ShowAchievementProgress((int)achievement_->id, false); break;
-	case 3: g_OSD.ShowChallengeIndicator((int)achievement_->id, true); break;
-	case 4: g_OSD.ShowChallengeIndicator((int)achievement_->id, false); break;
+	case 0: g_OSD.ShowAchievementUnlocked((int)achievement->id); break;
+	case 1: g_OSD.ShowAchievementProgress((int)achievement->id, true); break;
+	case 2: g_OSD.ShowAchievementProgress((int)achievement->id, false); break;
+	case 3: g_OSD.ShowChallengeIndicator((int)achievement->id, true); break;
+	case 4: g_OSD.ShowChallengeIndicator((int)achievement->id, false); break;
 	}
 #endif
 }
@@ -878,11 +922,19 @@ void GameAchievementSummaryView::GetContentDimensionsBySpec(const UIContext &dc,
 }
 
 void LeaderboardSummaryView::Draw(UIContext &dc) {
-	RenderLeaderboardSummary(dc, leaderboard_, AchievementRenderStyle::LISTED, bounds_, 1.0f, 0.0f, 0.0f, HasFocus());
+	const rc_client_leaderboard_t *leaderboard = Leaderboard();
+	if (!leaderboard) {
+		return;
+	}
+	RenderLeaderboardSummary(dc, leaderboard, AchievementRenderStyle::LISTED, bounds_, 1.0f, 0.0f, 0.0f, HasFocus());
 }
 
 void LeaderboardSummaryView::GetContentDimensions(const UIContext &dc, float &w, float &h) const {
-	MeasureLeaderboardSummary(dc, leaderboard_, &w, &h);
+	const rc_client_leaderboard_t *leaderboard = Leaderboard();
+	if (!leaderboard) {
+		return;
+	}
+	MeasureLeaderboardSummary(dc, leaderboard, &w, &h);
 }
 
 void LeaderboardEntryView::Draw(UIContext &dc) {

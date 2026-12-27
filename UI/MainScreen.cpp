@@ -42,6 +42,7 @@
 #include "UI/GamePacker.h"
 #include "UI/GameScreen.h"
 #include "UI/GameInfoCache.h"
+#include "Common/System/OSD.h"
 #include "UI/GameSettingsScreen.h"
 #include "UI/IAPScreen.h"
 #include "UI/RemoteISOScreen.h"
@@ -62,6 +63,17 @@
 
 bool MainScreen::showHomebrewTab = false;
 
+#ifdef DARWIN_CLOUD_DOWNLOADS
+// A file LaunchFile() is waiting for iCloud to download. MainScreen::update() launches it when it's done.
+static Path g_cloudLaunchPath;
+#endif
+
+void DropCloudLaunch() {
+#ifdef DARWIN_CLOUD_DOWNLOADS
+	g_cloudLaunchPath.clear();
+#endif
+}
+
 static void LaunchInEmuScreen(ScreenManager *screenManager, Screen *currentScreen, EmuScreen *emuScreen) {
 	if (currentScreen) {
 		screenManager->cancelScreensAbove(currentScreen);
@@ -75,6 +87,24 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 		screenManager->push(new GameScreen(path, false));
 		return;
 	}
+
+#ifdef DARWIN_CLOUD_DOWNLOADS
+	{
+		// Reading it below would block until it's downloaded.
+		std::string error;
+		switch (DarwinStartCloudDownload(path, &error)) {
+		case CloudFileState::Downloading:
+			g_cloudLaunchPath = path;
+			return;
+		case CloudFileState::Busy:
+			g_OSD.Show(OSDType::MESSAGE_WARNING, error);
+			return;
+		default:
+			DropCloudLaunch();
+			break;
+		}
+	}
+#endif
 
 	std::string extension = path.GetFileExtension();
 	if (extension == ".zip" || extension == ".7z") {
@@ -118,11 +148,12 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 			if (vshPath.empty()) {
 				break;
 			}
-			std::unique_ptr<FileLoader> fileLoader(ConstructFileLoader(path));
-			if (!fileLoader || !(DetectUmdDiscType(fileLoader.get()) & PSP_UMD_TYPE_VIDEO)) {
+			// Read with the PARAM.SFO, so the disc isn't opened again here.
+			waitForParamSFO();
+			if (!(info->umdDiscType & PSP_UMD_TYPE_VIDEO)) {
 				break;
 			}
-			if (!UmdHasBootableGame(fileLoader.get())) {
+			if (!info->umdHasBootableGame) {
 				// The game is only a placeholder, so there's just the video.
 				LaunchInEmuScreen(screenManager, currentScreen, new EmuScreen(vshPath, path, false));
 				return;
@@ -151,14 +182,13 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 		case IdentifiedFileType::PSP_PBP:
 		case IdentifiedFileType::PSP_PBP_DIRECTORY:
 		{
-			// Check if it's an update file. If so, we'll offer to install it directly,
-			// instead of running it (which currently will not work).
+			// A firmware updater can't be run (CPU_Init refuses it), only installed.
 			waitForParamSFO();
 			if (info->id == "MSTKUPDATE") {
 				std::string title = info->GetTitle();  // includes the version.
 				// The unpacker wants the PBP itself, not the folder it happens to sit in.
 				const Path pbpPath = info->fileType == IdentifiedFileType::PSP_PBP ? path : path / "EBOOT.PBP";
-				screenManager->push(new InstallUpdateScreen(pbpPath, title, true));
+				screenManager->push(new InstallUpdateScreen(pbpPath, title));
 				return;
 			}
 			break;
@@ -258,9 +288,9 @@ void MainScreen::CreateRecentTab() {
 	tabRecentGames->OnHighlight.Handle(this, &MainScreen::OnGameHighlight);
 }
 
-GameBrowser *MainScreen::CreateBrowserTab(const Path &path, std::string_view title, std::string_view howToTitle, std::string_view howToUri, BrowseFlags browseFlags, int *viewMode, float *scrollPos) {
+GameBrowser *MainScreen::CreateBrowserTab(const Path &path, std::string_view title, std::string_view howToTitle, std::string_view howToUri, BrowseFlags browseFlags, int *viewMode, float *scrollPos, I18NCat titleCat) {
 	using namespace UI;
-	auto mm = GetI18NCategory(I18NCat::MAINMENU);
+	auto mm = GetI18NCategory(titleCat);
 
 	const bool portrait = GetDeviceOrientation() == DeviceOrientation::Portrait;
 
@@ -307,13 +337,13 @@ public:
 
 		dc.Draw()->DrawImage(GetIconID(), bounds_.x, bounds_.y, 1.0f);
 
-		if (bounds_.w < iconImg->w + logoImg->w + 36) {
+		if (!logoImg || bounds_.w < iconImg->w + logoImg->w + 36) {
 			return;
 		}
 
 		dc.Draw()->DrawImage(ImageID("I_LOGO"), bounds_.x + iconImg->w + 8, bounds_.y + 4, 1.0f);
 
-		std::string versionString = PPSSPP_GIT_VERSION;
+		std::string versionString = g_Config.sVersionOverride.empty() ? PPSSPP_GIT_VERSION : g_Config.sVersionOverride;
 		// Strip the 'v' from the displayed version, and shorten the commit hash.
 		if (versionString.size() > 2) {
 			if (versionString[0] == 'v' && isdigit(versionString[1])) {
@@ -338,8 +368,8 @@ public:
 
 	void GetContentDimensions(const UIContext &dc, float &w, float &h) const override {
 		const AtlasImage *iconImg = dc.Draw()->GetAtlas()->getImage(GetIconID());
-		w = iconImg->w;
-		h = iconImg->h;
+		w = iconImg ? iconImg->w : 0.0f;
+		h = iconImg ? iconImg->h : 0.0f;
 	}
 
 	bool Touch(const TouchInput &touch) override {
@@ -365,7 +395,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 	using namespace UI;
 	auto mm = GetI18NCategory(I18NCat::MAINMENU);
 	auto di = GetI18NCategory(I18NCat::DIALOG);
-	const bool showGold = !System_GetPropertyBool(SYSPROP_APP_GOLD) && (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR);
+	const bool showGold = System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR;
+	// Previously we hid the gold button when you already had gold, by setting showGold to this:
+	// !System_GetPropertyBool(SYSPROP_APP_GOLD) && (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR);
 
 	if (portrait) {
 		// Icon buttons only, and no exit button - there's no space.
@@ -401,7 +433,7 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 		mainButtons->Add(new Choice(mm->T("www.ppsspp.org")))->OnClick.Handle(this, &MainScreen::OnPPSSPPOrg);
 
 		if (showGold) {
-			Choice *gold = mainButtons->Add(new Choice(mm->T("Buy PPSSPP Gold")));
+			Choice *gold = mainButtons->Add(new Choice(System_GetPropertyBool(SYSPROP_APP_GOLD) ? std::string_view("PPSSPP Gold") : mm->T("Buy PPSSPP Gold")));
 			gold->OnClick.Add([this](UI::EventParams &) {
 				LaunchBuyGold(this->screenManager());
 			});
@@ -426,6 +458,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 			System_ExitApp();
 		});
 		exitButton->SetRoundCorners(RoundCorners::All);
+		if (g_Config.bHideExitButton) {
+			exitButton->SetVisibility(V_GONE);
+		}
 #endif
 	}
 }
@@ -471,20 +506,26 @@ void MainScreen::CreateViews() {
 
 		if (g_Config.bRemoteTab && !g_Config.sLastRemoteISOServer.empty()) {
 			Path remotePath(FormatRemoteISOUrl(g_Config.sLastRemoteISOServer.c_str(), g_Config.iLastRemoteISOPort, RemoteSubdir().c_str()));
-			GameBrowser *remoteBrowser = CreateBrowserTab(remotePath, "Remote disc streaming", "Remote disc streaming", remoteGamesUri, BrowseFlags::NAVIGATE, &g_Config.iGameBrowserView4, &g_Config.fRemoteScrollPosition);
+			GameBrowser *remoteBrowser = CreateBrowserTab(remotePath, "Remote disc streaming", "Remote disc streaming", remoteGamesUri, BrowseFlags::NAVIGATE, &g_Config.iGameBrowserView4, &g_Config.fRemoteScrollPosition, I18NCat::REMOTEISO);
 			remoteBrowser->SetHomePath(remotePath);
 		}
 
 		if (g_lastMainScreenTab >= 0 && g_lastMainScreenHadRecent == showRecent) {
 			tabHolder_->SetCurrentTab(g_lastMainScreenTab, true);
-		} else if (g_recentFiles.HasAny()) {
-			tabHolder_->SetCurrentTab(std::clamp(g_Config.iDefaultTab, 0, g_Config.bRemoteTab ? 3 : 2), true);
-		} else if (g_Config.iMaxRecent > 0) {
-			tabHolder_->SetCurrentTab(1, true);	
+		} else {
+			// 0 is Recent, 1 is Games, 2 is Homebrew & Demos.
+			int defaultTab = std::clamp(g_Config.iDefaultTab, 0, 2);
+			if (defaultTab == 0 && (!showRecent || !g_recentFiles.HasAny())) {
+				// Nothing to show in Recent.
+				defaultTab = 1;
+			}
+			// Without the Recent tab, the others move down one.
+			tabHolder_->SetCurrentTab(showRecent ? defaultTab : defaultTab - 1, true);
 		}
 
 		if (backFromStore_ || showHomebrewTab) {
-			tabHolder_->SetCurrentTab(2, true);
+			// After Games, which is first if there's no Recent tab.
+			tabHolder_->SetCurrentTab(showRecent ? 2 : 1, true);
 			backFromStore_ = false;
 			showHomebrewTab = false;
 		}
@@ -536,7 +577,7 @@ void MainScreen::CreateViews() {
 
 		LinearLayout *buttonGroup = new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1.0f, UI::Gravity::G_VCENTER));
 
-		buttonGroup->SetPadding(Margins(0, 0, 0, 12));
+		// buttonGroup->SetPadding(Margins(0, 0, 0, 12));
 
 		CreateMainButtons(buttonGroup, vertical);
 		header->Add(buttonGroup);
@@ -674,6 +715,14 @@ bool MainScreen::key(const KeyInput &key) {
 	return true;
 }
 
+void MainScreen::RefreshGamesTab() {
+	// Games comes after Recent, when that's shown.
+	const size_t gamesTab = recentTabShown_ ? 1 : 0;
+	if (gamesTab < gameBrowsers_.size()) {
+		gameBrowsers_[gamesTab]->RequestRefresh();
+	}
+}
+
 void MainScreen::OnAllowStorage(UI::EventParams &e) {
 	System_AskForPermission(SYSTEM_PERMISSION_STORAGE);
 }
@@ -714,6 +763,32 @@ void MainScreen::sendMessage(UIMessage message, const char *value) {
 void MainScreen::update() {
 	UIScreen::update();
 	UpdateUIState(UISTATE_MENU);
+
+#ifdef DARWIN_CLOUD_DOWNLOADS
+	if (!g_cloudLaunchPath.empty()) {
+		std::string error;
+		switch (DarwinCloudDownloadState(g_cloudLaunchPath, &error)) {
+		case CloudFileState::Downloading:
+		case CloudFileState::Busy:
+			break;
+		case CloudFileState::Local:
+		{
+			const Path path = g_cloudLaunchPath;
+			g_cloudLaunchPath.clear();
+			g_gameInfoCache->Forget(path);
+			LaunchFile(screenManager(), this, path);
+			break;
+		}
+		case CloudFileState::Failed:
+			g_OSD.Show(OSDType::MESSAGE_ERROR, g_cloudLaunchPath.GetFilename(), error);
+			g_cloudLaunchPath.clear();
+			break;
+		case CloudFileState::Cancelled:
+			g_cloudLaunchPath.clear();
+			break;
+		}
+	}
+#endif
 
 	if (packGeneration_ != GamePacker::Generation()) {
 		// A pack finished: a new file, and maybe the original gone.
@@ -869,21 +944,7 @@ void MainScreen::OnCredits(UI::EventParams &e) {
 }
 
 void LaunchBuyGold(ScreenManager *screenManager) {
-	if (System_GetPropertyBool(SYSPROP_USE_IAP)) {
-		screenManager->push(new IAPScreen(true));
-	} else if (System_GetPropertyBool(SYSPROP_USE_APP_STORE)) {
-#if PPSSPP_PLATFORM(ANDROID)
-		LaunchPlayStoreOrWebsiteGold();
-#else
-		screenManager->push(new IAPScreen(false));
-#endif
-	} else {
-#if PPSSPP_PLATFORM(IOS_APP_STORE)
-		System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://www.ppsspp.org/buygold_ios");
-#else
-		System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://www.ppsspp.org/buygold");
-#endif
-	}
+	screenManager->push(new IAPScreen(System_GetPropertyBool(SYSPROP_USE_IAP)));
 }
 
 void MainScreen::OnPPSSPPOrg(UI::EventParams &e) {
@@ -925,9 +986,7 @@ void MainScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 		}
 	} else if (tag == "InstallZip") {
 		INFO_LOG(Log::System, "InstallZip finished, refreshing");
-		if (gameBrowsers_.size() >= 2) {
-			gameBrowsers_[1]->RequestRefresh();
-		}
+		RefreshGamesTab();
 	} else if (tag == "IAP") {
 		// Gold status may have changed.
 		RecreateViews();
@@ -936,9 +995,7 @@ void MainScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 		RecreateViews();
 	} else if (tag == "SavedataPopup") {
 		// We must have come from the file browser tab.
-		if (gameBrowsers_.size() >= 2) {
-			gameBrowsers_[1]->RequestRefresh();
-		}
+		RefreshGamesTab();
 	}
 }
 

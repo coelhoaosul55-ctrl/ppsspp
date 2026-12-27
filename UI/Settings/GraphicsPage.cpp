@@ -22,6 +22,7 @@
 
 #include "Common/BitSet.h"
 #include "Common/Data/Text/I18n.h"
+#include "Common/StringUtils.h"
 #include "Common/GPU/thin3d.h"
 #include "Common/System/Display.h"
 #include "Common/System/NativeApp.h"
@@ -69,6 +70,16 @@ static std::string *GPUDeviceNameSetting() {
 
 // TODO: Make this generic
 extern int DefaultDepthRaster();
+
+static std::string PostShaderTranslateName(std::string_view value) {
+	const ShaderInfo *info = GetPostShaderInfo(value);
+	if (info) {
+		auto ps = GetI18NCategory(I18NCat::POSTSHADERS);
+		return std::string(ps->T(value, info->name));
+	} else {
+		return std::string(value);
+	}
+}
 
 static void OnRenderingBackend(SettingsPageHost *host) {
 	// It only makes sense to show the restart prompt if the backend was actually changed.
@@ -128,6 +139,58 @@ static void BuildSpeedHacksPage(SettingsPage *page) {
 	});
 }
 
+// Only linked to when multiview is supported.
+static void BuildStereoPage(SettingsPage *page) {
+	using namespace UI;
+	SettingsPageHost *host = page->Host();
+
+	auto enableStereo = []() -> bool {
+		return g_Config.bStereoRendering;
+	};
+
+	page->Header();
+	page->Setting(&g_Config.bStereoRendering);
+	page->Setting(&g_Config.fStereoSeparation).LiveUpdate().EnabledFunc(enableStereo);
+	page->Setting(&g_Config.bSwapStereoEyes).EnabledFunc(enableStereo);
+
+	page->Custom({ I18NCat::GRAPHICS, "Stereo display shader" }, [host](UI::ViewGroup *parent) -> UI::View * {
+		ChoiceWithValueDisplay *stereoShaderChoice = parent->Add(new ChoiceWithValueDisplay(&g_Config.sStereoToMonoShader, T(I18NCat::GRAPHICS, "Stereo display shader"), &PostShaderTranslateName));
+		stereoShaderChoice->OnClick.Add([host](EventParams &e) {
+			auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+			auto procScreen = new PostProcScreen(gr->T("Stereo display shader"), 0, true);
+			procScreen->OnChoice.Add([host](EventParams &) {
+				host->RecreatePageViews();
+			});
+			if (e.v)
+				procScreen->SetPopupOrigin(e.v);
+			host->PageScreenManager()->push(procScreen);
+		});
+		return stereoShaderChoice;
+	}).EnabledFunc(enableStereo);
+
+	const ShaderInfo *shaderInfo = GetPostShaderInfo(g_Config.sStereoToMonoShader);
+	if (shaderInfo) {
+		for (size_t i = 0; i < ARRAY_SIZE(shaderInfo->settings); ++i) {
+			auto &setting = shaderInfo->settings[i];
+			if (setting.name.empty()) {
+				continue;
+			}
+			// The value is looked up (and added if missing) when the slider is created, not when the page is built.
+			page->Custom({ I18NCat::POSTSHADERS, setting.name.c_str() }, [host, shaderInfo, i](UI::ViewGroup *parent) -> UI::View * {
+				auto &setting = shaderInfo->settings[i];
+				std::string key = StringFromFormat("%sSettingCurrentValue%d", shaderInfo->section.c_str(), i + 1);
+				bool keyExisted = g_Config.mPostShaderSetting.find(key) != g_Config.mPostShaderSetting.end();
+				auto &value = g_Config.mPostShaderSetting[key];
+				if (!keyExisted)
+					value = setting.value;
+				return parent->Add(new PopupSliderChoiceFloat(&value, setting.minValue, setting.maxValue, setting.value, T(I18NCat::POSTSHADERS, setting.name), setting.step, host->PageScreenManager()));
+			}).EnabledFunc([=] {
+				return !g_Config.bSkipBufferEffects && enableStereo();
+			});
+		}
+	}
+}
+
 static void BuildCardboardVRPage(SettingsPage *page) {
 	page->Header();
 
@@ -160,7 +223,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 	page->Header("Rendering");
 
 #if !PPSSPP_PLATFORM(UWP)
-	page->Setting(&g_Config.iGPUBackend).Visible(HasBackendChoice()).Setup([host](View *view) {
+	page->Setting(&g_Config.iGPUBackend).EnabledFunc([] {return HasBackendChoice(); }).Setup([host](View *view) {
 		PopupMultiChoice *renderingBackendChoice = static_cast<PopupMultiChoice *>(view);
 		renderingBackendChoice->SetPreOpenCallback([host](UI::PopupMultiChoice *choice) {
 			// Don't filter until the last possible moment, since it involves trying to initialize Vulkan, if we were
@@ -190,7 +253,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 #if (PPSSPP_PLATFORM(IOS) && !PPSSPP_PLATFORM(TVOS)) || PPSSPP_PLATFORM(ANDROID)
 	// Showing the game there needs a second swapchain. Otherwise the system mirrors the screen.
 	// Looked up each time: the draw context is replaced when Android loses the surface, and this page isn't rebuilt.
-	page->Setting(&g_Config.iExternalDisplay).EnabledFunc([host] {
+	page->Setting(&g_Config.iExternalDisplay).Visible(!System_GetPropertyBool(SYSPROP_EXTERNAL_DISPLAY_BLOCKED)).EnabledFunc([host] {
 		Draw::DrawContext *draw = host->PageScreenManager()->getDrawContext();
 		return draw && draw->GetDeviceCaps().multipleSwapchains;
 	}).OnChange([previous = g_Config.iExternalDisplay](UI::EventParams &e) mutable {
@@ -392,6 +455,24 @@ void BuildGraphicsSettings(SettingsPage *page) {
 	if (showCardboardSettings) {
 		page->Header();
 		page->Link({I18NCat::GRAPHICS, "Cardboard VR Settings"}, I18NCat::GRAPHICS, &BuildCardboardVRPage);
+	}
+
+	// On VR, the VR tab has the camera settings.
+	if (deviceType != DEVICE_TYPE_VR) {
+		page->Header("3D camera hacks");
+		page->Setting(&g_Config.b3DCameraHacks);
+		page->Setting(&g_Config.fFieldOfViewPercentage).LiveUpdate().Enabled(&g_Config.b3DCameraHacks).Hint({I18NCat::GRAPHICS, "FieldOfViewScaleHint", "Widens or narrows the 3D view. Objects near the edges may pop in, since games skip drawing what they think is off screen."});
+		page->Setting(&g_Config.fProjectionAspectRatio).LiveUpdate().Enabled(&g_Config.b3DCameraHacks);
+		page->Setting(&g_Config.fCameraDistance).LiveUpdate().Enabled(&g_Config.b3DCameraHacks);
+		page->Setting(&g_Config.fCameraHeight).LiveUpdate().Enabled(&g_Config.b3DCameraHacks);
+		page->Setting(&g_Config.fCameraSide).LiveUpdate().Enabled(&g_Config.b3DCameraHacks);
+		page->Setting(&g_Config.fCameraPitch).LiveUpdate().Enabled(&g_Config.b3DCameraHacks);
+
+		// Stereo rendering (multiview) is on Vulkan and Metal.
+		if (draw->GetDeviceCaps().multiViewSupported) {
+			page->Header();
+			page->Link({I18NCat::GRAPHICS, "Stereo rendering"}, I18NCat::GRAPHICS, &BuildStereoPage).Image(ImageID("I_STEREO"));
+		}
 	}
 
 	page->Header("Overlay Information");

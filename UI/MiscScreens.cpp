@@ -205,6 +205,7 @@ void PromptScreen::CreateViews() {
 
 	Choice *yesButton = new Choice(yesButtonText_, portrait ? new LinearLayoutParams(1.0f) : nullptr);
 	yesButton->SetCentered(portrait);
+	yesButton->SetRoundCorners();
 	yesButton->OnClick.Add([this](UI::EventParams &e) {
 		TriggerFinish(DR_OK);
 	});
@@ -212,6 +213,7 @@ void PromptScreen::CreateViews() {
 	if (!noButtonText_.empty()) {
 		noButton = new Choice(noButtonText_, portrait ? new LinearLayoutParams(1.0f) : nullptr);
 		noButton->SetCentered(portrait);
+		noButton->SetRoundCorners();
 		noButton->OnClick.Add([this](UI::EventParams &e) {
 			TriggerFinish(DR_CANCEL);
 		});
@@ -616,6 +618,7 @@ void CreditsScreen::CreateDialogViews(UI::ViewGroup *parent) {
 		gold->SetIconRight(ImageID("I_ICON_GOLD"), 0.5f);
 		gold->SetImageScale(0.6f);  // for the left-icon in case of vertical.
 		gold->SetShine(true);
+		gold->SetHighlighted(true);
 
 		left->Add(new ChoiceGroup())->Add(gold)->OnClick.Add([sm](UI::EventParams) {
 			LaunchBuyGold(sm);
@@ -801,10 +804,11 @@ void CreditsScroller::Draw(UIContext &dc) {
 
 	// TODO: This is kinda ugly, done on every frame...
 	char temp[256];
+	const char *version = g_Config.sVersionOverride.empty() ? PPSSPP_GIT_VERSION : g_Config.sVersionOverride.c_str();
 	if (System_GetPropertyBool(SYSPROP_APP_GOLD)) {
-		snprintf(temp, sizeof(temp), "PPSSPP Gold %s", PPSSPP_GIT_VERSION);
+		snprintf(temp, sizeof(temp), "PPSSPP Gold %s", version);
 	} else {
-		snprintf(temp, sizeof(temp), "PPSSPP %s", PPSSPP_GIT_VERSION);
+		snprintf(temp, sizeof(temp), "PPSSPP %s", version);
 	}
 	credits[0] = (const char *)temp;
 

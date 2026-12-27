@@ -138,12 +138,34 @@ static bool SpriteUPlaneShort(const TransformedVertex &a, const TransformedVerte
 	return !GESpriteUPlaneExact((int64_t)(left.x * 16.0f), top, (int64_t)(right.x * 16.0f), bottom, left.u / texW, right.u / texW);
 }
 
+// For a CLUT8 depal, which byte of each framebuffer pixel a through-mode sprite reads, or -1 if that varies across
+// it. It's the same everywhere when u steps by a whole number of pixels per pixel. Worked out like the shader does,
+// at a pixel center (u in texels, which are bytes).
+static int SpriteDepalByte(const TransformedVertex &a, const TransformedVertex &b, float uNudge, int bytesPerPixel, int xOffset) {
+	if ((a.x < b.x) != (a.y < b.y))
+		return -1;
+	const TransformedVertex &left = a.x <= b.x ? a : b;
+	const TransformedVertex &right = a.x <= b.x ? b : a;
+	const double width = (double)right.x - (double)left.x;
+	if (width <= 0.0)
+		return -1;
+	const double dudx = ((double)right.u - (double)left.u) / width;
+	if (dudx != floor(dudx) || fmod(dudx, (double)bytesPerPixel) != 0.0)
+		return -1;
+	const double centerX = floor((double)left.x) + 0.5;
+	const double u = (double)left.u + (centerX - (double)left.x) * dudx - (double)uNudge;
+	const int64_t byte = (int64_t)floor(floor(u * 16.0 + 0.015) / 16.0) + xOffset;
+	return (int)(((byte % bytesPerPixel) + bytesPerPixel) % bytesPerPixel);
+}
+
 SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, int prim, u32 vertType, const DecVtxFormat &decVtxFormat, int numDecodedVerts, int vertsSize, int vertexCount, u16 *&inds, int indsSize, SoftwareTransformResult *result) {
 	// These primitive are not handled.
 	_dbg_assert_(prim != GE_PRIM_KEEP_PREVIOUS && prim != GE_PRIM_TRIANGLE_FAN && prim != GE_PRIM_TRIANGLE_STRIP && prim != GE_PRIM_LINE_STRIP);
 
 	const bool throughmode = (vertType & GE_VTYPE_THROUGH_MASK) != 0;
 	const bool lmode = gstate.isUsingSecondaryColor() && gstate.isLightingEnabled();
+	// Only ExpandRectangles sets this, for the draw it expands.
+	gstate_c.nextDepalLockedByte = 0;
 
 	TransformedVertex *transformed = params.transformed;
 	VertexReader reader(params.decoded, decVtxFormat, vertType);
@@ -252,6 +274,10 @@ SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, in
 		};
 		const float zScale = gstate.getViewportZScale();
 		const float zCenter = gstate.getViewportZCenter();
+		float projTemp[16];
+		const float *projMatrix = GetRenderProjMatrix(projTemp);
+		float viewTemp[12];
+		const float *viewMatrix = GetRenderViewMatrix(viewTemp);
 		float geMatrix[16];
 		if (checkGEDepth) {
 			float world[16], view[16], worldView[16];
@@ -391,11 +417,11 @@ SoftwareTransformAction RunSoftwareTransform(SoftwareTransformParams &params, in
 			uv[1] = uv[1] * heightFactor;
 
 			// Transform the coord by the view matrix.
-			Vec3ByMatrix43(v, out, gstate.viewMatrix);
+			Vec3ByMatrix43(v, out, viewMatrix);
 			fogCoef = (v[2] + fog_end) * fog_slope;
 
 			// Then transform by the projection.
-			Vec3ByMatrix44(transformed[index].pos, v, gstate.projMatrix);
+			Vec3ByMatrix44(transformed[index].pos, v, projMatrix);
 			if (checkGEDepth) {
 				TransformedVertex &t = transformed[index];
 				const Vec3f modelPos(pos[0], pos[1], pos[2]);
@@ -666,9 +692,8 @@ static void ApplySpriteBorderFixTriangles(TransformedVertex *transformed, const 
 		}
 	}
 
-	if (cornerA == cornerB) {
-		_dbg_assert_(false);
-		// This should never happen, but just in case.
+	if (cornerA == -1 || cornerB == -1 || cornerA == cornerB) {
+		// A degenerate triangle (repeated vertex) leaves a corner unfound. Not a sprite.
 		return;
 	}
 	_dbg_assert_(cornerA != -1 && cornerB != -1 && sharedA != sharedB && sharedA != cornerA && sharedA != cornerB && sharedB != cornerA && sharedB != cornerB);
@@ -1138,12 +1163,21 @@ static bool ExpandRectangles(int vertexCount, int &numDecodedVerts, int vertsSiz
 	// little, 0.03 of the GE's 1/16 texel step, which the shader's truncation then follows.
 	const bool nudgeShortU = throughmode && gstate_c.shaderDepalMode == ShaderDepalMode::CLUT8;
 	const double texW = (double)gstate.getTextureWidth(0);
+	// Pixel centers on a byte edge also make the shader's byte choice fragile: interpolation error (worse at high
+	// render scales and on mobile GPUs) flips some to the other byte, which shows up as lines of wrong CLUT colors.
+	// When every pixel of the draw reads the same byte, tell the shader which.
+	const int depalBytesPerPixel = gstate_c.depalTextureFormat == GE_FORMAT_8888 ? 4 : 2;
+	int lockedByte = nudgeShortU ? -2 : -1;  // -2: no sprite yet.
 
 	int outVerts = 0;
 	for (int i = 0; i < vertexCount; i += 2) {
 		const TransformedVertex &transVtxTL = transformed[indsIn[i + 0]];
 		const TransformedVertex &transVtxBR = transformed[indsIn[i + 1]];
 		const float uNudge = nudgeShortU && SpriteUPlaneShort(transVtxTL, transVtxBR, texW) ? 0.03f / 16.0f : 0.0f;
+		if (lockedByte != -1) {
+			const int spriteByte = SpriteDepalByte(transVtxTL, transVtxBR, uNudge, depalBytesPerPixel, gstate_c.curTextureXOffset);
+			lockedByte = (lockedByte == -2 || lockedByte == spriteByte) ? spriteByte : -1;
+		}
 
 		if (!throughmode && (outsideRange(transVtxTL) || outsideRange(transVtxBR))) {
 			continue;
@@ -1230,6 +1264,7 @@ static bool ExpandRectangles(int vertexCount, int &numDecodedVerts, int vertsSiz
 	inds = newInds;
 	*pixelMappedExactly = pixelMapped || exactlyPixelMapped;
 	*drawIndexCount = indsOut - newInds;
+	gstate_c.nextDepalLockedByte = lockedByte >= 0 ? (u8)(lockedByte + 1) : 0;
 	return true;
 }
 
@@ -1287,8 +1322,9 @@ static bool ExpandLines(int vertexCount, int &numDecodedVerts, int vertsSize, u1
 
 	float dx = 1.0f;
 	float dy = 1.0f;
-	float du = 1.0f;
-	float dv = 1.0f;
+	// UVs are normalized here (only rectangles keep texels until expansion), so this is one texel.
+	float du = 1.0f / gstate_c.curTextureWidth;
+	float dv = 1.0f / gstate_c.curTextureHeight;
 
 	if (throughmode) {
 		dx = 1.0f;
@@ -1665,26 +1701,26 @@ bool GetCurrentDrawAsDebugVertices(DrawEngineCommon *drawEngine, GECommand cmd, 
 			reader.ReadPosAuto((float *)&sv.x);
 		}
 
-		// Output the indices straight
+		// One index per vertex of the draw. The decoded vertices start at indexLowerBound.
 		switch (vertTypeID & GE_VTYPE_IDX_MASK) {
 		case GE_VTYPE_IDX_NONE:
 			debugIndices->clear();  // it's just a sequence, effectively.
 			break;
 		case GE_VTYPE_IDX_8BIT:
-			debugIndices->resize(verticesToDecode);
-			for (int i = 0; i < verticesToDecode; i++) {
+			debugIndices->resize(count);
+			for (int i = 0; i < count; i++) {
 				(*debugIndices)[i] = ((const u8 *)indsPtr)[i];
 			}
 			break;
 		case GE_VTYPE_IDX_16BIT:
-			debugIndices->resize(verticesToDecode);
-			for (int i = 0; i < verticesToDecode; i++) {
+			debugIndices->resize(count);
+			for (int i = 0; i < count; i++) {
 				(*debugIndices)[i] = ((const u16_le *)indsPtr)[i];
 			}
 			break;
 		case GE_VTYPE_IDX_32BIT:
-			debugIndices->resize(verticesToDecode);
-			for (int i = 0; i < verticesToDecode; i++) {
+			debugIndices->resize(count);
+			for (int i = 0; i < count; i++) {
 				(*debugIndices)[i] = ((const u32_le *)indsPtr)[i];
 			}
 			break;
@@ -1800,6 +1836,7 @@ bool GetCurrentDrawAsDebugVertices(DrawEngineCommon *drawEngine, GECommand cmd, 
 		dv.c1[3] = vtx.color1_32 & 0xFF;
 	}
 	*outPrim = prim;
-	*outLowerIndexBound = indexLowerBound;
+	// The index generator already took indexLowerBound off.
+	*outLowerIndexBound = 0;
 	return true;
 }

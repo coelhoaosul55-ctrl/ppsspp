@@ -231,7 +231,10 @@ but a state taken while the game streams music or video, or just before it loads
 so save perf states in the middle of gameplay. Headless prints `Failed disc reads: N` at the end, counted from
 the load: opens of files on the disc and reads and seeks on dropped handles. A state that keeps it at 0, or close,
 measures the game as it really runs. Only states saved since the disc ID was added to them (`SaveStart` version 6)
-boot this way. The app doesn't: it refuses a `.ppst` as before. States can't be saved while running from one this
+boot this way. Debug builds of the app can do it too, for debugging the graphics of a game you don't have: pass the
+`.ppst` on the command line, drag it into the window, or pick it with File > Load with the filter set to all files. Resetting
+loads the state again. With a game already running, the state is loaded into that game as usual. Release builds
+refuse to boot a `.ppst`. States can't be saved while running from one this
 way (`--save-state` is refused): without the disc the game isn't in a state worth keeping.
 
 `Tools/headless_bench.py` takes such states as games (`--game some.ppst`, or `--state-dir DIR` for every `.ppst`
@@ -269,6 +272,12 @@ anything else that uses the CPU, including a forgotten `usbhostfs_pc`, which can
 that exits with an error, misses `TIMEOUT (emulated)` or doesn't load its savestate stops the tool rather than
 passing as a fast run.
 
+Headless finds `assets/` (and in it `compat.ini`) next to its executable or up to four directories above it.
+A binary copied somewhere else, to keep a baseline build, runs every game without its compat flags:
+Motorstorm took three times as long that way, and a whole 1.20.4 comparison came out wrong. Both
+`headless_bench.py` and `dump_compare.py` refuse such a binary. Put a link to the matching build's `assets/`
+next to the copy.
+
 To measure the CPU emulation alone, use `--graphics=null` (headless only, `GPU/Null/GPU_Null.cpp`). It runs
 display lists, bounding boxes, matrix loads and block transfers, moves the vertex and index pointers past
 each draw, and charges the same GE time per draw, but draws nothing and creates no draw context. Games flip
@@ -295,6 +304,19 @@ It costs nothing when off. The native JITs (macOS, Linux and Android by signal, 
 shows as emitter and IR pass functions; profile 20 emulated seconds or more to see the game itself.
 To compare two builds by where the time goes, profile one game at a time: several at once wait on each
 other's GPU work, which moves the shares.
+
+The IR interpreter's report (`--cpu=ir`) ends with register statistics, for choosing which guest registers
+a native JIT keeps in host registers all the time (`GetStaticAllocations()`). They model a register cache
+on the block runs the profiler saw: a `REGUSE` line per GPR and FPU register counts the loads from the
+context a run needs (the register is read before the block writes it) and the stores back (it's dirty at
+an exit the run passes, taken or not), which is what a static allocation saves. `REGDISTINCT` lines give
+how many registers a run touches, for how few can be left to allocate. Any host's build does: the IR is
+the same. Savestates run without their games (above) give a set of games quickly, and `--graphics=null`
+keeps it to the CPU. Averaged over the games of a savestate collection in November 2026, without any static allocation there
+would be 540 loads and stores per 1000 IR instructions, half of them for `a0`, `a1`, `v0`, `ra`, `sp` and
+`v1`. The next eight are `a2`, `a3`, `s0`, `t0`, `s1`, `s2`, `t1` and `s3`, which leave a seventh, and
+after those no register is worth much (`t2` 2%, `s4` 2%). A block run is 11 IR instructions and touches 4
+GPRs at the median, 8 or fewer in 90%. The FPU registers are a tenth of the GPRs, `f12` first.
 
 ### Timing the JIT compiler
 

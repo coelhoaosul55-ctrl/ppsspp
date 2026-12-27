@@ -327,6 +327,9 @@ public:
 	void Infest(uint32_t bug) {
 		flags_ |= (1 << bug);
 	}
+	void Cure(uint32_t bug) {
+		flags_ &= ~(1 << bug);
+	}
 	uint32_t MaxBugIndex() const {
 		return (uint32_t)MAX_BUG;
 	}
@@ -340,16 +343,23 @@ public:
 		BROKEN_NAN_IN_CONDITIONAL = 4,
 		COLORWRITEMASK_BROKEN_WITH_DEPTHTEST = 5,
 		BROKEN_FLAT_IN_SHADER = 6,
-		EQUAL_WZ_CORRUPTS_DEPTH = 7,
+		EQUAL_WZ_CORRUPTS_DEPTH = 7,  // Dead: set, but nothing reads it since its workaround was removed (013fc094de).
 		RASPBERRY_SHADER_COMP_HANG = 8,
 		MALI_CONSTANT_LOAD_BUG = 9,
-		SUBPASS_FEEDBACK_BROKEN = 10,
+		SUBPASS_FEEDBACK_BROKEN = 10,  // Dead: set, but nothing reads it since subpass feedback was removed (6d8069dfd1).
 		ADRENO_RESOURCE_DEADLOCK = 12,
 		UNIFORM_INDEXING_BROKEN = 13,  // not a properly diagnosed issue, a workaround attempt: #17386
 		PVR_BAD_16BIT_TEXFORMATS = 14,
 		NO_DEPTH_CANNOT_DISCARD_STENCIL_MALI = 15,
-		EMPTY_RENDERPASS_BROKEN_MALI = 16,
+		EMPTY_RENDERPASS_BROKEN_MALI = 16,  // Dead: set, but VulkanQueueRunner checks for the driver version itself.
 		PVR_UNUSED_DYNAMIC_UBO_OVERRUN = 17,
+		ADRENO_DISCARD_DEPTH_REJECTED = 18,
+		RASTER_DEPTH_COPY_INEXACT = 19,
+		EQUAL_DEPTH_TEST_BROKEN = 20,
+		ADRENO_SAMPLE_SHADING_BROKEN = 21,
+		PVR_MISSING_PASS_DEPENDENCY = 22,
+		PVR_SHADER_COMPILE_RACE = 23,
+		WINDOW_ALPHA_SHOWN = 24,  // Not the GPU: the system compositor blends our window with the backbuffer's alpha.
 		MAX_BUG,
 	};
 
@@ -358,6 +368,9 @@ protected:
 
 	static_assert(sizeof(flags_) * 8 > MAX_BUG, "Ran out of space for bugs.");
 };
+
+// True where the system shows our window blended with the alpha in the backbuffer (Bugs::WINDOW_ALPHA_SHOWN).
+bool WindowAlphaShown();
 
 class RefCountedObject {
 public:
@@ -776,6 +789,8 @@ public:
 	void DestroyPresets();
 
 	Bugs GetBugs() const { return bugs_; }
+	// Headless --ignore-gpu-bugs: drop a workaround, to check whether a GPU still needs it.
+	virtual void CureBug(uint32_t bug) { bugs_.Cure(bug); }
 
 	virtual void Wait() {}
 
@@ -783,6 +798,9 @@ public:
 	virtual uint32_t GetDataFormatSupport(DataFormat fmt) const = 0;
 	virtual std::vector<std::string> GetFeatureList() const { return std::vector<std::string>(); }
 	virtual std::vector<std::string> GetExtensionList(bool device, bool enabledOnly) const { return std::vector<std::string>(); }
+	// Installed layers, including implicit ones from other software (overlays, capture tools). With activeOnly,
+	// only those active in the instance; otherwise only the inactive ones.
+	virtual std::vector<std::string> GetLayerList(bool activeOnly) const { return std::vector<std::string>(); }
 	virtual std::vector<std::string> GetDeviceList() const { return std::vector<std::string>(); }
 	virtual std::vector<std::string> GetPresentModeList(std::string_view currentMarkerString) const { return std::vector<std::string>(); }
 	virtual std::vector<std::string> GetSurfaceFormatList() const { return std::vector<std::string>(); }
@@ -889,6 +907,13 @@ public:
 	// In Vulkan, this sets the LOAD_OP or the STORE_OP (depending on stage) of the current render pass instance to DONT_CARE.
 	// channels is a bitwise combination of Aspect::COLOR, DEPTH and STENCIL.
 	virtual void InvalidateFramebuffer(FBInvalidationStage stage, Aspect aspects) {}
+
+	// Draws so far in the current render pass, or -1 if the backend doesn't know. Zero means starting another
+	// pass here costs no store and reload of the current target on a tiled GPU.
+	virtual int GetCurrentPassDrawCount() const { return -1; }
+
+	// Makes the GPU finish the passes before the current one first. For Bugs::PVR_MISSING_PASS_DEPENDENCY.
+	virtual void WaitForPreviousPasses() {}
 
 	// Dynamic state
 	virtual void SetScissorRect(int left, int top, int width, int height) = 0;

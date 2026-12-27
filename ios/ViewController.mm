@@ -2,6 +2,7 @@
 #import "ios/Controls.h"
 #import "ios/IAPManager.h"
 #import "ios/ExternalDisplaySceneDelegate.h"
+#import "ios/iOSCoreAudio.h"
 #if !PPSSPP_PLATFORM(TVOS)
 #import "ios/CameraHelper.h"
 #import <Photos/Photos.h>
@@ -107,6 +108,19 @@ static void ApplyPendingResolution() {
 	}
 }
 
+// iOSCoreAudioInit doesn't create the audio unit while sound is off, and nothing tells us when it's turned
+// back on (the setting, the hotkey, or a game's own config can do it). Render thread.
+static void StartAudioIfSoundTurnedOn() {
+	static bool wasEnabled = true;
+	const bool enabled = g_Config.bEnableSound;
+	if (enabled && !wasEnabled) {
+		dispatch_async(dispatch_get_main_queue(), ^{
+			iOSCoreAudioInit();
+		});
+	}
+	wasEnabled = enabled;
+}
+
 static void RenderLoop(GraphicsContext *graphicsContext, CAMetalLayer *metalLayer) {
 	// Only a provisional name, RunGraphicsLoop renames the thread once it knows its role.
 	SetCurrentThreadName("RenderLoop");
@@ -122,6 +136,7 @@ static void RenderLoop(GraphicsContext *graphicsContext, CAMetalLayer *metalLaye
 
 	const auto frame = [](GraphicsContext *graphicsContext) {
 		ApplyPendingResolution();
+		StartAudioIfSoundTurnedOn();
 		NativeFrame(graphicsContext);
 		return !exitRenderLoop;
 	};
@@ -183,11 +198,23 @@ static int GetPickerRequestId(id picker) {
 	return requestIdNumber ? requestIdNumber.intValue : -1;
 }
 
+// The target's folder may not exist yet (OVERLAYS, on first use).
+static bool WritePickedImageData(NSData *data, NSString *targetFilename) {
+	NSError *error = nil;
+	[[NSFileManager defaultManager] createDirectoryAtPath:[targetFilename stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
+	if (![data writeToFile:targetFilename options:NSDataWritingAtomic error:&error]) {
+		NSLog(@"Failed writing picked image to %@: %@", targetFilename, error);
+		return false;
+	}
+	return true;
+}
+
+// The target's extension picks the format: overlays must be PNG (with their alpha), the UI background is JPEG.
 - (void)savePickedImage:(UIImage *)image toFilename:(NSString *)targetFilename requestId:(int)requestId {
-	NSData *jpegData = UIImageJPEGRepresentation(image, 0.9);
-	if (jpegData) {
-		[jpegData writeToFile:targetFilename atomically:YES];
-		NSLog(@"Saved JPEG image to %@", targetFilename);
+	const bool png = [targetFilename.pathExtension caseInsensitiveCompare:@"png"] == NSOrderedSame;
+	NSData *data = png ? UIImagePNGRepresentation(image) : UIImageJPEGRepresentation(image, 0.9);
+	if (data && WritePickedImageData(data, targetFilename)) {
+		NSLog(@"Saved %@ image to %@", png ? @"PNG" : @"JPEG", targetFilename);
 		g_requestManager.PostSystemSuccess(requestId, "", 1);
 	} else {
 		g_requestManager.PostSystemFailure(requestId);
@@ -224,6 +251,11 @@ static int GetPickerRequestId(id picker) {
 
 - (void)shutdown {
 	self.gameController = nil;
+#if !PPSSPP_PLATFORM(TVOS)
+	// After a restart, the game's later stop commands go to the new view controller.
+	[cameraHelper stopVideo];
+	[locationHelper stopLocationUpdates];
+#endif
 #if !PPSSPP_PLATFORM(TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
 	if (@available(iOS 27.0, *)) {
 		if (self.externalDisplayRegistration) {
@@ -348,6 +380,7 @@ static int GetPickerRequestId(id picker) {
 - (void)willResignActive {
 	[self requestExitRenderLoop];
 
+	ReleaseControllerInputs();
 #if !PPSSPP_PLATFORM(TVOS)
 	g_touchTracker.CancelAll();
 #endif
@@ -496,6 +529,12 @@ static int GetPickerRequestId(id picker) {
 
 - (void)pickPhoto:(NSString *)saveFilename requestId:(int)requestId {
 	NSLog(@"Picking photo to save to %@ (id: %d)", saveFilename, requestId);
+	if (self.presentedViewController) {
+		// Something else is up, like the share sheet, and presenting would do nothing.
+		NSLog(@"Can't show the photo picker, %@ is already presented", self.presentedViewController);
+		g_requestManager.PostSystemFailure(requestId);
+		return;
+	}
 	NSString *targetFilename = [saveFilename copy];
 
 	PHPickerConfiguration *config = [[PHPickerConfiguration alloc] initWithPhotoLibrary:PHPhotoLibrary.sharedPhotoLibrary];
@@ -521,6 +560,23 @@ static int GetPickerRequestId(id picker) {
 	}
 
 	NSItemProvider *itemProvider = results.firstObject.itemProvider;
+
+	// A PNG going to a PNG target is copied as is, rather than decoded and re-encoded.
+	if ([targetFilename.pathExtension caseInsensitiveCompare:@"png"] == NSOrderedSame && [itemProvider hasItemConformingToTypeIdentifier:@"public.png"]) {
+		[itemProvider loadDataRepresentationForTypeIdentifier:@"public.png" completionHandler:^(NSData *data, NSError *error) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (data && WritePickedImageData(data, targetFilename)) {
+					NSLog(@"Saved original PNG to %@", targetFilename);
+					g_requestManager.PostSystemSuccess(requestId, "", 1);
+				} else {
+					NSLog(@"Failed loading picked PNG: %@", error);
+					g_requestManager.PostSystemFailure(requestId);
+				}
+			});
+		}];
+		return;
+	}
+
 	if (![itemProvider canLoadObjectOfClass:[UIImage class]]) {
 		NSLog(@"Photo picker result does not provide UIImage");
 		g_requestManager.PostSystemFailure(requestId);
@@ -813,6 +869,8 @@ static NSSet<UIPress *> *NonKeyboardPresses(NSSet<UIPress *> *presses) {
 }
 
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+	// Hardware keyboard text arrives only here, also while keyboardInputView_ has focus (the presses come up
+	// the responder chain from it). UIKit doesn't call its insertText: or deleteBackward for them.
 	KeyboardPressesBegan(presses, event);
 	NSSet<UIPress *> *others = NonKeyboardPresses(presses);
 	if (others.count) {

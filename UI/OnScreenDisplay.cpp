@@ -58,6 +58,14 @@ static void RenderOSDEntry(UIContext &dc, const OnScreenDisplay::Entry &entry, B
 	}
 }
 
+// Around a progress bar's text.
+static const float PROGRESS_BAR_TEXT_PADDING = 12.0f;
+
+// A progress bar's cancel button: a square at its right end.
+static Bounds ProgressBarCancelBounds(const Bounds &bounds) {
+	return Bounds(bounds.x2() - bounds.h, bounds.y, bounds.h, bounds.h);
+}
+
 static void RenderOSDProgressBar(UIContext &dc, const OnScreenDisplay::Entry &entry, Bounds bounds, int align, float alpha) {
 	dc.DrawRectDropShadow(bounds, 12.0f, 0.7f * alpha);
 
@@ -91,7 +99,13 @@ static void RenderOSDProgressBar(UIContext &dc, const OnScreenDisplay::Entry &en
 
 	dc.SetFontScale(1.0f, 1.0f);
 
-	dc.DrawTextShadowRect(dc.GetTheme().uiFont, entry.text, bounds, colorAlpha(0xFFFFFFFF, alpha), (align & FLAG_DYNAMIC_ASCII) | ALIGN_CENTER);
+	Bounds textBounds = bounds;
+	if (entry.cancelCallback) {
+		const Bounds cancelBounds = ProgressBarCancelBounds(bounds);
+		dc.Draw()->DrawImage(ImageID("I_CANCEL"), cancelBounds.centerX(), cancelBounds.centerY(), 1.0f, colorAlpha(0xFFFFFFFF, alpha), ALIGN_CENTER);
+		textBounds.w -= cancelBounds.w;
+	}
+	dc.DrawTextShadowRect(dc.GetTheme().uiFont, entry.text, textBounds.Inset(PROGRESS_BAR_TEXT_PADDING, PROGRESS_BAR_TEXT_PADDING), colorAlpha(0xFFFFFFFF, alpha), (align & FLAG_DYNAMIC_ASCII) | ALIGN_CENTER);
 }
 
 static void MeasureLeaderboardTracker(UIContext &dc, const std::string &text, float *width, float *height) {
@@ -184,7 +198,8 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 			continue;
 		}
 
-		measuredEntry.align = 0;
+		// Wrap, so a long message isn't cut off on a narrow screen (a phone in portrait).
+		measuredEntry.align = FLAG_WRAP_TEXT;
 		measuredEntry.align2 = 0;
 		// If we have newlines, we may be looking at ASCII debug output.  But let's verify.
 		if (entry.text.find('\n') != std::string::npos) {
@@ -235,6 +250,15 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 		{
 			measuredEntry.h = 36;
 			measuredEntry.w = std::min(450.0f, bounds_.w - 50.0f);
+			if (!entry.text.empty()) {
+				float textW = 0.0f;
+				float textH = 0.0f;
+				dc.MeasureText(dc.GetTheme().uiFont, 1.0f, 1.0f, entry.text, &textW, &textH);
+				measuredEntry.h = std::max(measuredEntry.h, textH + 2.0f * PROGRESS_BAR_TEXT_PADDING);
+				// The cancel button is as wide as the bar is high.
+				const float cancelW = entry.cancelCallback ? measuredEntry.h : 0.0f;
+				measuredEntry.w = std::min(std::max(measuredEntry.w, textW + 2.0f * PROGRESS_BAR_TEXT_PADDING + cancelW), bounds_.w - 50.0f);
+			}
 			break;
 		}
 		default:
@@ -242,7 +266,7 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 			break;
 		}
 
-		float enterAlpha = saturatef((float)(now - entry.startTime) * fadeoutCoef);
+		float enterAlpha = saturatef((float)(now - entry.startTime) * fadeinCoef);
 		float leaveAlpha = saturatef((float)(entry.endTime - now) * fadeoutCoef);
 		float alpha = std::min(enterAlpha, leaveAlpha);
 		measuredEntry.alpha = alpha;
@@ -318,6 +342,9 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 				break;
 			case OSDType::PROGRESS_BAR:
 				RenderOSDProgressBar(dc, entry, b, 0, alpha);
+				if (entry.cancelCallback) {
+					clickZones.push_back(ClickZone{ (int)j, ProgressBarCancelBounds(b), true });
+				}
 				break;
 			default:
 			{
@@ -331,8 +358,11 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 					b.h *= scale;
 				}
 
-				float alpha = Clamp((float)(entry.endTime - now) * 4.0f, 0.0f, 1.0f);
-				RenderOSDEntry(dc, entry, b, measuredEntry.h1, measuredEntry.align, alpha, now);
+				// Fades in and out, but these show outside games too, so no typeAlpha.
+				RenderOSDEntry(dc, entry, b, measuredEntry.h1, measuredEntry.align, measuredEntry.alpha, now);
+				if (scale != 1.0f) {
+					dc.SetFontScale(1.0f, 1.0f);
+				}
 
 				switch (entry.type) {
 				case OSDType::MESSAGE_INFO:
@@ -345,7 +375,7 @@ void OnScreenMessagesView::Draw(UIContext &dc) {
 				case OSDType::MESSAGE_FILE_LINK:
 				case OSDType::ACHIEVEMENT_UNLOCKED:
 					// Save the location of the popup, for easy dismissal.
-					clickZones.push_back(ClickZone{ (int)j, b });
+					clickZones.push_back(ClickZone{ (int)j, b, false });
 					break;
 				default:
 					break;
@@ -381,7 +411,11 @@ bool OnScreenMessagesView::Dismiss(float x, float y) {
 	double now = time_now_d();
 	for (auto &zone : clickZones_) {
 		if (zone.bounds.Contains(x, y)) {
-			g_OSD.ClickEntry(zone.index, now);
+			if (zone.cancel) {
+				g_OSD.CancelEntry(zone.index, now);
+			} else {
+				g_OSD.ClickEntry(zone.index, now);
+			}
 			dismissed = true;
 		}
 	}
@@ -435,6 +469,9 @@ NoticeView::NoticeView(NoticeLevel level, std::string_view text, std::string_vie
 		layoutParams_->width = UI::FILL_PARENT;
 		layoutParams_->height = UI::WRAP_CONTENT;
 	}
+	// A notice has its own background color, so it's rounded even where the parent layout never
+	// sets corners. A layout that does (like a ChoiceGroup) still overrides this.
+	roundCorners_ = RoundCorners::All;
 }
 
 void NoticeView::GetContentDimensionsBySpec(const UIContext &dc, UI::MeasureSpec horiz, UI::MeasureSpec vert, float &w, float &h) const {

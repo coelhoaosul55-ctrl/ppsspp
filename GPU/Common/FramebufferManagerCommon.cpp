@@ -139,9 +139,16 @@ bool FramebufferManagerCommon::PresentsToOtherOutput() const {
 }
 
 void FramebufferManagerCommon::SetDisplayFramebuffer(u32 framebuf, u32 stride, GEBufferFormat format) {
+	const u32 prevPtr = displayFramebufPtr_;
 	displayFramebufPtr_ = framebuf & 0x3FFFFFFF;
 	if (Memory::IsVRAMAddress(displayFramebufPtr_))
 		displayFramebufPtr_ = framebuf & 0x041FFFFF;
+	if (displayFramebufPtr_ != prevPtr) {
+		displaySwitchedFromPtr_ = prevPtr;
+		displaySwitched_ = true;
+		displaySwitchedReally_ = true;
+		displayChecksSinceSwitch_ = 0;
+	}
 	displayStride_ = stride;
 	displayFormat_ = format;
 }
@@ -209,6 +216,59 @@ VirtualFramebuffer *FramebufferManagerCommon::ResolveVFB(u32 addr, int stride, G
 
 VirtualFramebuffer *FramebufferManagerCommon::GetDisplayVFB() {
 	return GetExactVFB(displayFramebufPtr_, displayStride_, displayFormat_);
+}
+
+// The framebuffer holding a display address, at its start or at an offset into it. Unlike
+// FindDisplayVFB, this only looks: it never resolves a format, so it's safe for a per-vblank check.
+VirtualFramebuffer *FramebufferManagerCommon::FindDisplayContainingVFB(u32 addr) const {
+	addr &= 0x3FFFFFFF;
+	if (Memory::IsVRAMAddress(addr))
+		addr &= 0x041FFFFF;
+	VirtualFramebuffer *match = nullptr;
+	for (VirtualFramebuffer *v : vfbs_) {
+		if (v->fb_format != displayFormat_ || v->fb_stride != displayStride_) {
+			continue;
+		}
+		if (addr >= v->fb_address && addr < v->fb_address + v->BufferByteSize(RASTER_COLOR)) {
+			if (!match || v->fb_address > match->fb_address) {
+				match = v;
+			}
+		}
+	}
+	return match;
+}
+
+bool FramebufferManagerCommon::ConsumeDisplayDirty(bool really) {
+	bool &switchedFlag = really ? displaySwitchedReally_ : displaySwitched_;
+	const bool switched = switchedFlag;
+	switchedFlag = false;
+	if (!really && displayChecksSinceSwitch_ < 1000) {
+		displayChecksSinceSwitch_++;
+	}
+
+	VirtualFramebuffer *vfb = GetDisplayVFB();
+	// With no framebuffer at exactly this address, present every time, as we always have.
+	bool dirty = true;
+	if (vfb) {
+		bool &dirtyFlag = really ? vfb->reallyDirtyAfterDisplay : vfb->dirtyAfterDisplay;
+		dirty = dirtyFlag;
+		dirtyFlag = false;
+	}
+
+	// A game that shows two parts of one buffer in turn (Silent Hill: Shattered Memories flips between
+	// the halves of a 1024-wide one) draws its next frame into the same framebuffer it's displaying, so
+	// the dirty flags would present each frame twice, or once a vblank late when the drawing used them
+	// up before the switch. While it keeps switching within one framebuffer, only the switches count.
+	// Between separate framebuffers the dirty flags are right: God of War switches every vblank but
+	// draws only every other one when slow, and showing the stale buffer again would judder.
+	const int SWITCHING_CHECKS = 8;
+	if (displayChecksSinceSwitch_ <= SWITCHING_CHECKS && displaySwitchedFromPtr_ != 0) {
+		VirtualFramebuffer *containing = FindDisplayContainingVFB(displayFramebufPtr_);
+		if (containing && FindDisplayContainingVFB(displaySwitchedFromPtr_) == containing) {
+			return switched;
+		}
+	}
+	return dirty;
 }
 
 // Heuristics to figure out the size of FBO to create.
@@ -383,7 +443,6 @@ static void ApplyKillzoneFramebufferSplit(FramebufferHeuristicParams *params, in
 
 VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(FramebufferHeuristicParams &params, u32 skipDrawReason) {
 	gstate_c.Clean(DIRTY_FRAMEBUF);
-
 	// Collect all parameters. This whole function has really become a cesspool of heuristics...
 	// but it appears that's what it takes, unless we emulate VRAM layout more accurately somehow.
 
@@ -558,6 +617,13 @@ VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(Framebuffer
 		vfb->lastFrameNewSize = gpuStats.totals.numFlips;
 		vfb->fb_format = params.fb_format;
 		vfb->usageFlags = FB_USAGE_RENDER_COLOR;
+		for (auto it = recentlyDecimated_.begin(); it != recentlyDecimated_.end(); ++it) {
+			if (it->fb_address == vfb->fb_address && it->fb_stride == vfb->fb_stride && it->fb_format == vfb->fb_format) {
+				vfb->periodic = true;
+				recentlyDecimated_.erase(it);
+				break;
+			}
+		}
 
 		u32 colorByteSize = vfb->BufferByteSize(RASTER_COLOR);
 		if (Memory::IsVRAMAddress(params.fb_address) && params.fb_address + colorByteSize > framebufColorRangeEnd_) {
@@ -628,6 +694,7 @@ VirtualFramebuffer *FramebufferManagerCommon::DoSetRenderFrameBuffer(Framebuffer
 	}
 
 	vfb->colorBindSeq = GetBindSeqCount();
+	vfb->convertedFromSeq = -1;
 
 	// The whole buffer, not the guessed drawing size: that sizes the viewport, and the GE draws anywhere the
 	// scissor lets it. Tokimeki Memorial 4 draws to y 271 with a viewport (so a guessed height) of 256 (#6379).
@@ -686,15 +753,21 @@ void FramebufferManagerCommon::SetDepthFrameBuffer(bool isClearingDepth) {
 	// If this first draw call is anything other than a clear, "resolve" the depth buffer,
 	// by copying from any overlapping buffers with fresher content.
 	if (!isClearingDepth && useBufferedRendering_) {
-		CopyToDepthFromOverlappingFramebuffers(currentRenderVfb_);
+		const bool copiedDepth = CopyToDepthFromOverlappingFramebuffers(currentRenderVfb_);
 
 		// Need to upload the first line of depth buffers, for Burnout Dominator lens flares. See issue #11100 and comments to #16081.
 		// Might make this more generic and upload the whole depth buffer if we find it's needed for something.
-		if (newlyUsingDepth && draw_->GetDeviceCaps().fragmentShaderDepthWriteSupported) {
-			// Sanity check the depth buffer pointer.
-			if (Memory::IsValidRange(currentRenderVfb_->z_address, currentRenderVfb_->width * 2)) {
-				const u16 *src = (const u16 *)Memory::GetPointerUnchecked(currentRenderVfb_->z_address);
-				DrawPixels(currentRenderVfb_, 0, 0, (const u8 *)src, GE_FORMAT_DEPTH16, currentRenderVfb_->z_stride, currentRenderVfb_->width, currentRenderVfb_->height, RASTER_DEPTH, "Depth Upload");
+		// Not over depth just copied from another framebuffer, which is newer than RAM.
+		if (newlyUsingDepth && !copiedDepth && draw_->GetDeviceCaps().fragmentShaderDepthWriteSupported) {
+			// Sanity check the depth buffer pointer, and upload only the rows that are in memory.
+			const u32 zAddr = currentRenderVfb_->z_address;
+			const u32 rowBytes = currentRenderVfb_->width * 2;
+			const u32 strideBytes = std::max((u32)currentRenderVfb_->z_stride, (u32)currentRenderVfb_->width) * 2;
+			const u32 validBytes = Memory::ClampValidSizeAt(zAddr, strideBytes * currentRenderVfb_->height);
+			if (rowBytes != 0 && validBytes >= rowBytes) {
+				const int rows = std::min((int)currentRenderVfb_->height, (int)((validBytes - rowBytes) / strideBytes) + 1);
+				const u16 *src = (const u16 *)Memory::GetPointerUnchecked(zAddr);
+				DrawPixels(currentRenderVfb_, 0, 0, (const u8 *)src, GE_FORMAT_DEPTH16, currentRenderVfb_->z_stride, currentRenderVfb_->width, rows, RASTER_DEPTH, "Depth Upload");
 			}
 		}
 	}
@@ -720,7 +793,7 @@ struct CopySource {
 // Not sure if it's more profitable to always do these copies with raster (which may screw up early-Z due to explicit depth buffer write)
 // or to use image copies when possible (which may make it easier for the driver to preserve early-Z, but on the other hand, will cost additional memory
 // bandwidth on tilers due to the load operation, which we might otherwise be able to skip).
-void FramebufferManagerCommon::CopyToDepthFromOverlappingFramebuffers(VirtualFramebuffer *dest) {
+bool FramebufferManagerCommon::CopyToDepthFromOverlappingFramebuffers(VirtualFramebuffer *dest) {
 	std::vector<CopySource> sources;
 	for (auto src : vfbs_) {
 		if (src == dest)
@@ -746,13 +819,14 @@ void FramebufferManagerCommon::CopyToDepthFromOverlappingFramebuffers(VirtualFra
 	// For now, let's just do the last thing, if there are multiple.
 
 	// for (auto &source : sources) {
+	bool copied = false;
 	if (!sources.empty()) {
 		draw_->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 
 		auto &source = sources.back();
 		if (source.channel == RASTER_DEPTH) {
 			// Good old depth->depth copy.
-			BlitFramebufferDepth(source.vfb, dest);
+			copied = BlitFramebufferDepth(source.vfb, dest);
 			gpuStats.perFrame.numDepthCopies++;
 			dest->last_frame_depth_updated = gpuStats.totals.numFlips;
 		} else if (source.channel == RASTER_COLOR && draw_->GetDeviceCaps().fragmentShaderDepthWriteSupported) {
@@ -777,10 +851,12 @@ void FramebufferManagerCommon::CopyToDepthFromOverlappingFramebuffers(VirtualFra
 				src->fbo, 0.0f, 0.0f, src->renderWidth, src->renderHeight,
 				dest->fbo, 0.0f, 0.0f, src->renderWidth, src->renderHeight,
 				false, dest->renderScaleFactor, Get2DPipeline(shader), "565_to_depth");
+			copied = true;
 		}
 	}
 
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return copied;
 }
 
 // Can't easily dynamically create these strings, we just pass along the pointer.
@@ -821,6 +897,10 @@ void FramebufferManagerCommon::CopyToColorFromOverlappingFramebuffers(VirtualFra
 	for (auto src : vfbs_) {
 		// Discard old and equal potential inputs.
 		if (src == dst || src->colorBindSeq < dst->colorBindSeq) {
+			continue;
+		}
+		// Made from dst for a texture read, and not written since.
+		if (src->convertedFromSeq != -1 && src->convertedFromSeq == dst->colorBindSeq) {
 			continue;
 		}
 
@@ -941,6 +1021,8 @@ void FramebufferManagerCommon::CopyToColorFromOverlappingFramebuffers(VirtualFra
 			
 			if (pipeline) {
 				tookActions = true;
+				dst->convertedFromSeq = -1;
+				textureCache_->InvalidateDepalPasses(dst);
 				// OK we have the pipeline, now just do the blit.
 				BlitUsingRaster(src->fbo, 0.0f, 0.0f, srcWidth, srcHeight,
 					dst->fbo, dstX1, dstY1, dstX2, dstY2, false, dst->renderScaleFactor, pipeline, pass_name);
@@ -953,7 +1035,25 @@ void FramebufferManagerCommon::CopyToColorFromOverlappingFramebuffers(VirtualFra
 
 			if (pipeline && src->fb_format != dst->fb_format && dst->fb_format != GE_FORMAT_565) {
 				// Rebuilt when a draw first uses it. MX vs. ATV Untamed reinterprets about 60 times a frame, and
-				// stencil tests after one of them.
+				// stencil tests after one of them. Only where the blit wrote: without stencil export the rebuild
+				// is a draw per stencil bit, and Silent Hill: Shattered Memories reinterprets a small shadow map
+				// into a corner of a screen-sized buffer every frame.
+				const int scale = dst->renderScaleFactor;
+				const int x1 = dstX1 / scale;
+				const int y1 = dstY1 / scale;
+				const int x2 = (dstX2 + scale - 1) / scale;
+				const int y2 = (dstY2 + scale - 1) / scale;
+				if (dst->stencilFromAlphaPending) {
+					dst->stencilPendingX1 = std::min(dst->stencilPendingX1, x1);
+					dst->stencilPendingY1 = std::min(dst->stencilPendingY1, y1);
+					dst->stencilPendingX2 = std::max(dst->stencilPendingX2, x2);
+					dst->stencilPendingY2 = std::max(dst->stencilPendingY2, y2);
+				} else {
+					dst->stencilPendingX1 = x1;
+					dst->stencilPendingY1 = y1;
+					dst->stencilPendingX2 = x2;
+					dst->stencilPendingY2 = y2;
+				}
 				dst->stencilFromAlphaPending = true;
 			}
 		}
@@ -1020,7 +1120,7 @@ void FramebufferManagerCommon::DestroyFramebuf(VirtualFramebuffer *v) {
 	delete v;
 }
 
-void FramebufferManagerCommon::BlitFramebufferDepth(VirtualFramebuffer *src, VirtualFramebuffer *dst, bool allowSizeMismatch) {
+bool FramebufferManagerCommon::BlitFramebufferDepth(VirtualFramebuffer *src, VirtualFramebuffer *dst, bool allowSizeMismatch) {
 	_dbg_assert_(src && dst);
 	_dbg_assert_(src != dst);
 
@@ -1028,15 +1128,16 @@ void FramebufferManagerCommon::BlitFramebufferDepth(VirtualFramebuffer *src, Vir
 	bool matchingDepthBuffer = src->z_address == dst->z_address && src->z_stride != 0 && dst->z_stride != 0;
 	bool matchingSize = (src->width == dst->width || (src->width == 512 && dst->width == 480) || (src->width == 480 && dst->width == 512)) && src->height == dst->height;
 	if (!matchingDepthBuffer || (!matchingSize && !allowSizeMismatch)) {
-		return;
+		return false;
 	}
 
 	// Copy depth value from the previously bound framebuffer to the current one.
-	bool hasNewerDepth = src->last_frame_depth_render != 0 && src->last_frame_depth_render >= dst->last_frame_depth_updated;
+	// These are flip counts, -1 for never, so depth rendered in the first frame counts.
+	bool hasNewerDepth = src->last_frame_depth_render >= 0 && src->last_frame_depth_render >= dst->last_frame_depth_updated;
 	if (!src->fbo || !dst->fbo || !useBufferedRendering_ || !hasNewerDepth) {
 		// If depth wasn't updated, then we're at least "two degrees" away from the data.
 		// This is an optimization: it probably doesn't need to be copied in this case.
-		return;
+		return false;
 	}
 
 	bool useCopy = draw_->GetDeviceCaps().framebufferSeparateDepthCopySupported || (!draw_->GetDeviceCaps().framebufferDepthBlitSupported && draw_->GetDeviceCaps().framebufferCopySupported);
@@ -1054,6 +1155,9 @@ void FramebufferManagerCommon::BlitFramebufferDepth(VirtualFramebuffer *src, Vir
 
 	int w = std::min(src->renderWidth, dst->renderWidth);
 	int h = std::min(src->renderHeight, dst->renderHeight);
+	if ((useBlit || useCopy) && draw_->GetBugs().Has(Draw::Bugs::RASTER_DEPTH_COPY_INEXACT)) {
+		useRaster = false;
+	}
 
 	// Some GPUs can copy depth but only if stencil gets to come along for the ride. We only want to use this if there is no blit functionality.
 	if (useRaster) {
@@ -1065,9 +1169,12 @@ void FramebufferManagerCommon::BlitFramebufferDepth(VirtualFramebuffer *src, Vir
 		// We'll accept whether we get a separate depth blit or not...
 		draw_->BlitFramebuffer(src->fbo, 0, 0, w, h, dst->fbo, 0, 0, w, h, Draw::Aspect::DEPTH_BIT, Draw::FB_BLIT_NEAREST, "BlitFramebufferDepth");
 		RebindFramebuffer("After BlitFramebufferDepth");
+	} else {
+		return false;
 	}
 
 	draw_->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	return true;
 }
 
 // Copies a rectangle of depth (in render pixels) between two framebuffers, by whichever means the device has.
@@ -1076,14 +1183,18 @@ void FramebufferManagerCommon::CopyDepthRect(Draw::Framebuffer *src, int srcX, i
 	const bool sameSamples = src->MultiSampleLevel() == dst->MultiSampleLevel();
 	// Only a copy takes all the samples, and blits of multisampled buffers aren't supported at all.
 	const bool multisampled = src->MultiSampleLevel() != 0 || dst->MultiSampleLevel() != 0;
-	if (sameSamples && (caps.framebufferSeparateDepthCopySupported || (!caps.framebufferDepthBlitSupported && caps.framebufferCopySupported) || (multisampled && caps.framebufferCopySupported))) {
+	const bool canRaster = caps.fragmentShaderDepthWriteSupported && caps.textureDepthSupported;
+	if (sameSamples && (caps.framebufferSeparateDepthCopySupported || (multisampled && caps.framebufferCopySupported))) {
 		draw_->CopyFramebufferImage(src, 0, srcX, srcY, 0, dst, 0, dstX, dstY, 0, w, h, 1, Draw::Aspect::DEPTH_BIT, tag);
 	} else if (multisampled) {
 		WARN_LOG_ONCE(depthRectMSAA, Log::FrameBuf, "Can't copy multisampled depth here (%s)", tag);
 	} else if (caps.framebufferDepthBlitSupported) {
 		draw_->BlitFramebuffer(src, srcX, srcY, srcX + w, srcY + h, dst, dstX, dstY, dstX + w, dstY + h, Draw::Aspect::DEPTH_BIT, Draw::FB_BLIT_NEAREST, tag);
-	} else if (caps.fragmentShaderDepthWriteSupported && caps.textureDepthSupported) {
+	} else if (canRaster) {
+		// Before a plain copy: D3D11 copies only whole depth surfaces, and skips a copy of part of one.
 		BlitUsingRaster(src, srcX, srcY, srcX + w, srcY + h, dst, dstX, dstY, dstX + w, dstY + h, false, scaleFactor, Get2DPipeline(Draw2DShader::DRAW2D_COPY_DEPTH), tag);
+	} else if (caps.framebufferCopySupported) {
+		draw_->CopyFramebufferImage(src, 0, srcX, srcY, 0, dst, 0, dstX, dstY, 0, w, h, 1, Draw::Aspect::DEPTH_BIT, tag);
 	}
 }
 
@@ -1213,8 +1324,8 @@ void FramebufferManagerCommon::NotifyRenderFramebufferSwitched(VirtualFramebuffe
 	NotifyRenderFramebufferUpdated(vfb);
 }
 
-void FramebufferManagerCommon::PerformWriteFormattedFromMemory(u32 addr, int size, int stride, GEBufferFormat fmt, int rectWidth) {
-	// Note: UpdateFromMemory() is still called later.
+bool FramebufferManagerCommon::PerformWriteFormattedFromMemory(u32 addr, int size, int stride, GEBufferFormat fmt, int rectWidth) {
+	// Note: UpdateFromMemory() is still called later, unless this returns true.
 	// This is a special case where we have extra information prior to the invalidation,
 	// because it's called from sceJpeg, sceMpeg, scePsmf etc.
 
@@ -1224,7 +1335,7 @@ void FramebufferManagerCommon::PerformWriteFormattedFromMemory(u32 addr, int siz
 		// Not at the start of a framebuffer, so UpdateFromMemory won't see it. Buzz! Master Quiz
 		// converts its video frames straight into the middle of the frame it has drawn.
 		WriteRectFromMemory(addr, size, stride, fmt, rectWidth);
-		return;
+		return true;
 	}
 	if (vfb) {
 		// Let's count this as a "render".  This will also force us to use the correct format.
@@ -1241,7 +1352,15 @@ void FramebufferManagerCommon::PerformWriteFormattedFromMemory(u32 addr, int siz
 			// This might be a bit wider than necessary, but we'll redetect on next render.
 			vfb->width = stride;
 		}
+		// With the width known, upload just what was written. UpdateFromMemory would upload the whole
+		// framebuffer: the XMB's UMD Video player converts strips a fifth of the frame wide, some of them
+		// at the framebuffer's address.
+		if (rectWidth > 0 && useBufferedRendering_) {
+			WriteRectFromMemory(addr, size, stride, fmt, rectWidth);
+			return true;
+		}
 	}
+	return false;
 }
 
 void FramebufferManagerCommon::WriteRectFromMemory(u32 addr, int size, int stride, GEBufferFormat fmt, int rectWidth) {
@@ -1279,7 +1398,7 @@ void FramebufferManagerCommon::WriteRectFromMemory(u32 addr, int size, int strid
 	}
 
 	FlushBeforeCopy();
-	DrawPixels(target, x, y, Memory::GetPointerUnchecked(addr), fmt, stride, w, h, RASTER_COLOR, "WriteRectFromMemory");
+	DrawPixels(target, x, y, Memory::GetPointerUnchecked(addr), fmt, stride, w, h, RASTER_COLOR, "WriteRectFromMemory", true);
 	SetColorUpdated(target, gstate_c.skipDrawReason);
 	RebindFramebuffer("RebindFramebuffer - WriteRectFromMemory");
 }
@@ -1325,8 +1444,20 @@ void FramebufferManagerCommon::UpdateFromMemory(u32 addr, int size) {
 	gstate_c.Dirty(DIRTY_FRAGMENTSHADER_STATE);
 }
 
-void FramebufferManagerCommon::DrawPixels(VirtualFramebuffer *vfb, int dstX, int dstY, const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, RasterChannel channel, const char *tag) {
+void FramebufferManagerCommon::DrawPixels(VirtualFramebuffer *vfb, int dstX, int dstY, const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, RasterChannel channel, const char *tag, bool fresh) {
+	if (channel == RASTER_DEPTH && !draw_->GetDeviceCaps().fragmentShaderDepthWriteSupported) {
+		// There's no pipeline to write depth with (ES 2.0 without EXT_frag_depth).
+		WARN_LOG_ONCE(drawPixelsDepth, Log::G3D, "Can't draw pixels to depth (%s): no fragment depth writes", tag);
+		return;
+	}
 	textureCache_->ForgetLastTexture();
+	if (vfb && channel == RASTER_COLOR) {
+		vfb->convertedFromSeq = -1;
+		textureCache_->InvalidateDepalPasses(vfb);
+	}
+	if (vfb && vfb == currentRenderVfb_ && channel == RASTER_COLOR) {
+		currentFramebufferCopy_ = nullptr;
+	}
 	float u0 = 0.0f, u1 = 1.0f;
 	float v0 = 0.0f, v1 = 1.0f;
 
@@ -1372,7 +1503,7 @@ void FramebufferManagerCommon::DrawPixels(VirtualFramebuffer *vfb, int dstX, int
 			vfb->usageFlags |= FB_USAGE_COLOR_MIXED_DEPTH;
 	}
 
-	Draw::Texture *pixelsTex = MakePixelTexture(srcPixels, srcPixelFormat, srcStride, width, height);
+	Draw::Texture *pixelsTex = MakePixelTexture(srcPixels, srcPixelFormat, srcStride, width, height, fresh);
 	if (pixelsTex) {
 		draw_->BindTextures(0, 1, &pixelsTex, Draw::TextureBindFlags::VULKAN_BIND_ARRAY);
 
@@ -1419,6 +1550,14 @@ static bool SelfTextureReadRect(const VirtualFramebuffer *src, int flags, int *x
 	return true;
 }
 
+void FramebufferManagerCommon::NotifyTexFlush() {
+	if (PSP_CoreParameter().compat.flags().SelfTextureShareCopy) {
+		selfTextureCopyFlushed_ = true;
+	} else {
+		currentFramebufferCopy_ = nullptr;
+	}
+}
+
 bool FramebufferManagerCommon::BindFramebufferAsColorTexture(int stage, VirtualFramebuffer *framebuffer, int flags, int layer) {
 	if (!framebuffer->fbo || !useBufferedRendering_) {
 		draw_->BindTexture(stage, nullptr);
@@ -1441,14 +1580,20 @@ bool FramebufferManagerCommon::BindFramebufferAsColorTexture(int stage, VirtualF
 			// Origins halves its light into one part of the buffer and right away scales that back up over another,
 			// without a TEXFLUSH in between. Only when the draw's UVs say where it reads: without them (Dante's
 			// Inferno's bloom, #17030) it would copy for every draw again.
+			// SelfTextureShareCopy also lets the copy outlive a TEXFLUSH. MotorStorm: Arctic Edge scales its frame down
+			// in place in 30 strips with a TEXFLUSH between each, none of which reads what the ones before it drew.
 			bool reuse = true;
 			if (PSP_CoreParameter().compat.flags().SelfTextureCopyTracksDraws) {
 				int x, y, w, h;
 				const bool knownRead = SelfTextureReadRect(framebuffer, flags, &x, &y, &w, &h);
 				const DrawnBounds readRect{ x, y, x + w, y + h };
-				reuse = !knownRead || !readRect.Intersects(drawnSinceSelfTextureCopy_);
+				reuse = knownRead ? !readRect.Intersects(gstate_c.drawnSinceSelfTextureCopy) : !selfTextureCopyFlushed_;
 			}
 			if (reuse) {
+				if (PSP_CoreParameter().compat.flags().SelfTextureShareCopy) {
+					// The next draw may read somewhere else.
+					gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);
+				}
 				draw_->BindFramebufferAsTexture(currentFramebufferCopy_, stage, Draw::Aspect::COLOR_BIT, layer);
 				return true;
 			}
@@ -1488,8 +1633,9 @@ bool FramebufferManagerCommon::BindFramebufferAsColorTexture(int stage, VirtualF
 			// TODO: Improve on this.
 			if (!partial && (flags & BINDFBCOLOR_UNCACHED) == 0) {
 				currentFramebufferCopy_ = renderCopy;
-				// The draws being flushed go on after the copy.
-				drawnSinceSelfTextureCopy_ = gstate_c.queuedSelfTextureDraws;
+				selfTextureCopyFlushed_ = false;
+				// The draws being flushed are added after they're drawn.
+				gstate_c.drawnSinceSelfTextureCopy.Clear();
 			}
 			if (!partial && maskRead) {
 				maskCopy_ = renderCopy;
@@ -1521,6 +1667,12 @@ bool FramebufferManagerCommon::BindFramebufferAsColorTexture(int stage, VirtualF
 void FramebufferManagerCommon::CopyFramebufferForColorTexture(VirtualFramebuffer *dst, VirtualFramebuffer *src, int flags, int layer, bool *partial) {
 	int x, y, w, h;
 	*partial = false;
+	if ((flags & BINDFBCOLOR_UNCACHED) == 0 && PSP_CoreParameter().compat.flags().SelfTextureShareCopy) {
+		// Later draws can use the copy too, if it has all of the buffer.
+		flags &= ~(BINDFBCOLOR_MAY_COPY_WITH_UV & ~BINDFBCOLOR_MAY_COPY);
+		// They still have to check that it's good where they read.
+		gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);
+	}
 	if (SelfTextureReadRect(src, flags, &x, &y, &w, &h)) {
 		// We'll have to reapply these next time since we cropped to UV.
 		gstate_c.Dirty(DIRTY_TEXTURE_PARAMS);
@@ -1546,16 +1698,19 @@ static bool IsValidDisplayRange(u32 addr, int stride, GEBufferFormat format) {
 	return bytes <= 0xFFFFFFFF && Memory::IsValidRange(addr, (u32)bytes);
 }
 
-Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height) {
+Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, GEBufferFormat srcPixelFormat, int srcStride, int width, int height, bool fresh) {
 	Draw::DataFormat depthFormat = Draw::DataFormat::UNDEFINED;
 
 	int bpp = BufferFormatBytesPerPixel(srcPixelFormat);
 	int srcStrideInBytes = srcStride * bpp;
 	int widthInBytes = width * bpp;
 
-	// Compute hash of contents.
-	uint64_t imageHash;
-	if (widthInBytes == srcStrideInBytes) {
+	// Compute hash of contents. Fresh pixels get 0, which no cached texture is looked up by, and which a
+	// texture made from them will (almost certainly) not be matched by later.
+	uint64_t imageHash = 0;
+	if (fresh) {
+		// Nothing to look up.
+	} else if (widthInBytes == srcStrideInBytes) {
 		imageHash = XXH3_64bits(srcPixels, widthInBytes * height);
 	} else {
 		XXH3_state_t *hashState = XXH3_createState();
@@ -1667,7 +1822,10 @@ Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, G
 
 	// First look for an exact match (including contents hash) that we can re-use.
 	for (auto &iter : drawPixelsCache_) {
-		if (iter.contentsHash == imageHash && iter.tex->Width() == width && iter.tex->Height() == height && iter.tex->Format() == texFormat) {
+		if (fresh) {
+			break;
+		}
+		if (iter.contentsHash == imageHash && iter.srcFormat == srcPixelFormat && iter.tex->Width() == width && iter.tex->Height() == height && iter.tex->Format() == texFormat) {
 			iter.frameNumber = frameNumber;
 			gpuStats.perFrame.numCachedUploads++;
 			return iter.tex;
@@ -1687,6 +1845,7 @@ Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, G
 		iter.frameNumber = frameNumber;
 		// We need to update the hash for future matching.
 		iter.contentsHash = imageHash;
+		iter.srcFormat = srcPixelFormat;
 		return iter.tex;
 	}
 
@@ -1717,7 +1876,7 @@ Draw::Texture *FramebufferManagerCommon::MakePixelTexture(const u8 *srcPixels, G
 
 	// INFO_LOG(Log::G3D, "Creating drawPixelsCache texture: %dx%d", tex->Width(), tex->Height());
 
-	DrawPixelsEntry entry{ tex, imageHash, frameNumber };
+	DrawPixelsEntry entry{ tex, imageHash, frameNumber, srcPixelFormat };
 	drawPixelsCache_.push_back(entry);
 	gpuStats.perFrame.numUploads++;
 	return tex;
@@ -1943,6 +2102,11 @@ void FramebufferManagerCommon::DecimateFBOs() {
 
 	const bool persistentFramebuffers = PSP_CoreParameter().compat.flags().PersistentFramebuffers;
 
+	const int frame = gpuStats.totals.numFlips;
+	recentlyDecimated_.erase(std::remove_if(recentlyDecimated_.begin(), recentlyDecimated_.end(), [frame](const DecimatedFramebuffer &d) {
+		return frame - d.frame > FBO_PERIODIC_AGE;
+	}), recentlyDecimated_.end());
+
 	for (size_t i = 0; i < vfbs_.size(); ++i) {
 		VirtualFramebuffer *vfb = vfbs_[i];
 		int age = frameLastFramebufUsed_ - std::max(vfb->last_frame_render, vfb->last_frame_used);
@@ -1956,8 +2120,9 @@ void FramebufferManagerCommon::DecimateFBOs() {
 		UpdateFramebufUsage(vfb);
 
 		if (vfb != displayFramebuf_ && vfb != prevDisplayFramebuf_ && vfb != prevPrevDisplayFramebuf_) {
-			if (age > FBO_OLD_AGE && !persistentFramebuffers) {
+			if (age > (vfb->periodic ? FBO_PERIODIC_AGE : FBO_OLD_AGE) && !persistentFramebuffers) {
 				INFO_LOG(Log::FrameBuf, "Decimating FBO for %08x (%ix%i %s), age %i", vfb->fb_address, vfb->width, vfb->height, GeBufferFormatToString(vfb->fb_format), age);
+				recentlyDecimated_.push_back(DecimatedFramebuffer{ vfb->fb_address, vfb->fb_stride, vfb->fb_format, frame });
 				DestroyFramebuf(vfb);
 				vfbs_.erase(vfbs_.begin() + i--);
 			}
@@ -2871,9 +3036,22 @@ bool FramebufferManagerCommon::NotifyBlockTransferBefore(u32 dstBasePtr, int dst
 		dstBuffer = true;
 	}
 
+	// Copying from a framebuffer uses it, as texturing from it does. Otherwise one that's only ever
+	// copied from gets decimated, and the copies fall back to memory, which may never have had its
+	// contents: a RAM framebuffer filled by a GPU-side block transfer (IntraVRAMBlockTransferAllowCreateFB)
+	// only exists there. The XMB's UMD Video player saves the frame at 0x04110000 so, and while paused
+	// copies it to the display every frame without drawing anything else to it.
+	if (srcBuffer && srcRect.vfb) {
+		srcRect.vfb->last_frame_used = gpuStats.totals.numFlips;
+	}
+
 	// A small copy to RAM is likely read by the CPU, which can't see a buffer we create for it.
 	const bool readbackSmall = PSP_CoreParameter().compat.flags().BlockTransferReadbackSmall && !Memory::IsVRAMAddress(dstBasePtr) && width * height <= 64;
-	if (srcBuffer && !dstBuffer && !readbackSmall) {
+	// A copy to RAM the size of a save icon (ICON0.PNG) is for the CPU too: Silent Hill: Origins shrinks
+	// the screen to it at 04170000 and compresses it to PNG, once when its save menu opens. The copy is
+	// on the heap, so only the source address is checked.
+	const bool saveIcon = !Memory::IsVRAMAddress(dstBasePtr) && (srcBasePtr & 0x041FFFFF) == 0x04170000 && bpp == 4 && width == 144 && height == 80;
+	if (srcBuffer && !dstBuffer && !readbackSmall && !saveIcon) {
 		// In here, we can't read from dstRect.
 		if (PSP_CoreParameter().compat.flags().BlockTransferAllowCreateFB ||
 			GetSkipGPUReadbackMode() == SkipGPUReadbackMode::COPY_TO_TEXTURE ||
@@ -3017,6 +3195,8 @@ bool FramebufferManagerCommon::NotifyBlockTransferBefore(u32 dstBasePtr, int dst
 
 				gpuStats.perFrame.numReinterpretCopies++;
 				FlushBeforeCopy();
+				dst->convertedFromSeq = -1;
+				textureCache_->InvalidateDepalPasses(dst);
 				BlitUsingRaster(src->fbo, srcX1, srcY1, srcX2, srcY2,
 					dst->fbo, dstX1, dstY1, dstX2, dstY2, false, dst->renderScaleFactor, pipeline, pass_name);
 				RebindFramebuffer("RebindFramebuffer - Inter-buffer block transfer with mismatched formats");
@@ -3211,6 +3391,7 @@ void FramebufferManagerCommon::DestroyAllFBOs() {
 		DestroyFramebuf(vfb);
 	}
 	vfbs_.clear();
+	recentlyDecimated_.clear();
 
 	for (VirtualFramebuffer *vfb : bvfbs_) {
 		DestroyFramebuf(vfb);
@@ -3233,6 +3414,26 @@ void FramebufferManagerCommon::DestroyAllFBOs() {
 	drawPixelsCache_.clear();
 }
 
+bool FramebufferManagerCommon::BindDepthCopyAsTexture(int stage) {
+	VirtualFramebuffer *vfb = currentRenderVfb_;
+	if (!vfb || !vfb->fbo || !useBufferedRendering_ || vfb->fbo->MultiSampleLevel() != 0) {
+		return false;
+	}
+	if (!depthCopy_ || depthCopyVfb_ != vfb) {
+		Draw::Framebuffer *copy = GetTempFBO(TempFBO::DEPTH_COPY, vfb->renderWidth, vfb->renderHeight);
+		if (!copy) {
+			return false;
+		}
+		CopyDepthRect(vfb->fbo, 0, 0, copy, 0, 0, vfb->renderWidth, vfb->renderHeight, vfb->renderScaleFactor, "DepthCopyForEqual");
+		gpuStats.perFrame.numDepthCopies++;
+		RebindFramebuffer("After DepthCopyForEqual");
+		depthCopy_ = copy;
+		depthCopyVfb_ = vfb;
+	}
+	draw_->BindFramebufferAsTexture(depthCopy_, stage, Draw::Aspect::DEPTH_BIT, Draw::ALL_LAYERS);
+	return true;
+}
+
 void FramebufferManagerCommon::CheckMaskCopyStillValid(const VirtualFramebuffer *vfb) {
 	// Anything but a draw with the same write mask, without blending or a logic op, can change the bits the copy holds.
 	if (vfb != maskCopyVfb_ || gstate.isModeClear() || gstate.getColorMask() != maskCopyMask_ ||
@@ -3250,6 +3451,7 @@ static const char *TempFBOReasonToString(TempFBO reason) {
 	case TempFBO::DEPTH_SHIFT: return "depth_shift";
 	case TempFBO::SAMPLE0: return "sample0";
 	case TempFBO::MASK_COPY: return "mask_copy";
+	case TempFBO::DEPTH_COPY: return "depth_copy";
 	default: break;
 	}
 	return "";
@@ -3293,7 +3495,7 @@ Draw::Framebuffer *FramebufferManagerCommon::GetTempFBO(TempFBO reason, u16 w, u
 		return it->second.fbo;
 	}
 
-	bool z_stencil = reason == TempFBO::STENCIL || reason == TempFBO::DEPTH_SHIFT;
+	bool z_stencil = reason == TempFBO::STENCIL || reason == TempFBO::DEPTH_SHIFT || reason == TempFBO::DEPTH_COPY;
 	char name[128];
 	snprintf(name, sizeof(name), "tempfbo_%s_%dx%d", TempFBOReasonToString(reason), w / renderScaleFactor_, h / renderScaleFactor_);
 
@@ -3528,7 +3730,7 @@ bool GetOutputFramebuffer(Draw::DrawContext *draw, GPUDebugBuffer &buffer) {
 	if (fmt != Draw::DataFormat::B8G8R8A8_UNORM)
 		fmt = Draw::DataFormat::R8G8B8A8_UNORM;
 
-	bool flipY = g_Config.iGPUBackend == (int)GPUBackend::OPENGL;
+	bool flipY = GetGPUBackend() == GPUBackend::OPENGL;
 
 	buffer.Allocate(w, h, fmt == Draw::DataFormat::R8G8B8A8_UNORM ? GPU_DBG_FORMAT_8888 : GPU_DBG_FORMAT_8888_BGRA, flipY);
 	buffer.SetIsBackbuffer(true);
@@ -3869,6 +4071,7 @@ void FramebufferManagerCommon::ReleasePipelines() {
 	}
 	DoRelease(stencilWriteSampler_);
 	DoRelease(stencilWritePipeline_);
+	DoRelease(stencilClearPipeline_);
 	DoRelease(stencilReadbackSampler_);
 	DoRelease(stencilReadbackPipeline_);
 	DoRelease(depthReadbackSampler_);
@@ -3962,6 +4165,13 @@ void FramebufferManagerCommon::BlitFramebuffer(VirtualFramebuffer *dst, int dstX
 		// Can't do anything :(
 		return;
 	}
+	if (channel == RASTER_COLOR) {
+		dst->convertedFromSeq = -1;
+		textureCache_->InvalidateDepalPasses(dst);
+	}
+	if (dst == currentRenderVfb_ && channel == RASTER_COLOR) {
+		currentFramebufferCopy_ = nullptr;
+	}
 
 	// Perform a little bit of clipping first.
 	// Block transfer coords are unsigned so I don't think we need to clip on the left side.. Although there are
@@ -3996,6 +4206,12 @@ void FramebufferManagerCommon::BlitFramebuffer(VirtualFramebuffer *dst, int dstX
 	// multisampling it reads the single-sampled depth, which is never resolved, while a copy takes all the samples.
 	if (channel == RASTER_DEPTH && src != dst && src->fbo->MultiSampleLevel() == dst->fbo->MultiSampleLevel() && draw_->GetDeviceCaps().framebufferSeparateDepthCopySupported) {
 		useCopy = true;
+	}
+	// Where drawing depth from a texture isn't exact, blit it. Silent Hill: Origins' flashlight shadows test EQUAL
+	// against depth carried over when the buffer is widened for them.
+	if (channel == RASTER_DEPTH && src != dst && !useCopy && draw_->GetBugs().Has(Draw::Bugs::RASTER_DEPTH_COPY_INEXACT) &&
+		draw_->GetDeviceCaps().framebufferDepthBlitSupported && src->fbo->MultiSampleLevel() == 0 && dst->fbo->MultiSampleLevel() == 0) {
+		useBlit = true;
 	}
 
 	float srcXFactor = src->renderScaleFactor;
@@ -4170,13 +4386,15 @@ VirtualFramebuffer *FramebufferManagerCommon::ResolveFramebufferColorToFormat(Vi
 		// only part of the source. Silent Hill: Origins reads its 256x256 565 shadow map as CLUT32 through an
 		// 8888 buffer that was only 128x128, which cut the flashlight's shadows off below row 128.
 		const float widthFactor = (float)BufferFormatBytesPerPixel(src->fb_format) / (float)BufferFormatBytesPerPixel(newFormat);
-		const int width = (int)(src->width * widthFactor);
+		// Nothing past the stride is part of the buffer. The 565 view in MX vs. ATV Untamed is wider than its stride.
+		const int width = std::min((int)(src->width * widthFactor), (int)vfb->fb_stride);
+		const int bufferWidth = std::min((int)(src->bufferWidth * widthFactor), (int)vfb->fb_stride);
 		if (vfb->width < width || vfb->height < src->height) {
 			vfb->width = std::max((int)vfb->width, width);
 			vfb->height = std::max(vfb->height, src->height);
 			// The copy below overwrites it. Resizing makes it the render target, but the game is drawing elsewhere.
 			VirtualFramebuffer *renderVfb = currentRenderVfb_;
-			ResizeFramebufFBO(vfb, std::max((int)vfb->bufferWidth, (int)(src->bufferWidth * widthFactor)), std::max(vfb->bufferHeight, src->bufferHeight), false, true);
+			ResizeFramebufFBO(vfb, std::max((int)vfb->bufferWidth, bufferWidth), std::max(vfb->bufferHeight, src->bufferHeight), false, true);
 			currentRenderVfb_ = renderVfb;
 			gstate_c.Dirty(DIRTY_VIEWPORTSCISSOR_STATE);
 		}
@@ -4184,8 +4402,15 @@ VirtualFramebuffer *FramebufferManagerCommon::ResolveFramebufferColorToFormat(Vi
 
 	// OK, now resolve it so we can texture from it.
 	// This will do any necessary reinterprets.
+	const bool copying = src->colorBindSeq >= vfb->colorBindSeq;
 	CopyToColorFromOverlappingFramebuffers(vfb);
-	// Now we consider the resolved one the latest at the address (though really, we could make them equivalent?).
+	if (copying && IsBufferFormat16Bit(src->fb_format) != IsBufferFormat16Bit(newFormat)) {
+		// Binding src again doesn't need to convert all of it back. MX vs. ATV Untamed did that 15 times a frame.
+		// Between 16-bit formats we still do: it rounds src, which we keep at 8 bits per channel, to what the PSP
+		// would have there. Ultimate Ghosts 'n Goblins is closer to the PSP with that.
+		vfb->convertedFromSeq = src->colorBindSeq;
+	}
+	// Now we consider the resolved one the latest at the address.
 	vfb->colorBindSeq = GetBindSeqCount();
 	return vfb;
 }

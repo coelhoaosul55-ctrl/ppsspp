@@ -87,16 +87,20 @@ void InstallZipScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) 
 
 	std::vector<Path> destOptions;
 
+	ChoiceGroupList *list = parent->Add(new ChoiceGroupList());
+
+	ChoiceGroup *mainButtons = list->Add(new ChoiceGroup());
+
 	switch (zipFileInfo_.contents) {
 	case ZipFileContents::ISO_FILE:
 	case ZipFileContents::PSP_GAME_DIR:
 	case ZipFileContents::PSX_DISC:
-		installChoice_ = parent->Add(new Choice(iz->T("Install"), ImageID("I_FOLDER_UPLOAD")));
+		installChoice_ = mainButtons->Add(new Choice(iz->T("Install"), ImageID("I_FOLDER_UPLOAD")));
 		installChoice_->OnClick.Handle(this, &InstallZipScreen::OnInstall);
 
 		// NOTE: We detect PBP isos (like demos) as game dirs currently. Can't play them directly.
 		if (zipFileInfo_.contents == ZipFileContents::ISO_FILE && zipFileInfo_.archiveType == ArchiveType::ZIP) {
-			playChoice_ = parent->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
+			playChoice_ = mainButtons->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
 			playChoice_->OnClick.Handle(this, &InstallZipScreen::OnPlay);
 		}
 
@@ -105,19 +109,19 @@ void InstallZipScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) 
 		break;
 	case ZipFileContents::TEXTURE_PACK:
 	case ZipFileContents::PRX_PLUGIN:
-		installChoice_ = parent->Add(new Choice(iz->T("Install"), ImageID("I_FOLDER_UPLOAD")));
+		installChoice_ = mainButtons->Add(new Choice(iz->T("Install"), ImageID("I_FOLDER_UPLOAD")));
 		installChoice_->OnClick.Handle(this, &InstallZipScreen::OnInstall);
 		showDeleteCheckbox = true;
 		break;
 	case ZipFileContents::SAVE_DATA:
 	case ZipFileContents::SAVE_STATES:
-		installChoice_ = parent->Add(new Choice(sa->T("Import"), ImageID("I_FOLDER_UPLOAD")));
+		installChoice_ = mainButtons->Add(new Choice(sa->T("Import"), ImageID("I_FOLDER_UPLOAD")));
 		installChoice_->OnClick.Handle(this, &InstallZipScreen::OnInstall);
 		showDeleteCheckbox = true;
 		break;
 	case ZipFileContents::FRAME_DUMP:
 		// It's a frame dump, add a play button!
-		playChoice_ = parent->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
+		playChoice_ = mainButtons->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
 		playChoice_->OnClick.Handle(this, &InstallZipScreen::OnPlay);
 		break;
 	default:
@@ -126,15 +130,13 @@ void InstallZipScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) 
 	}
 
 	if (System_GetPropertyBool(SYSPROP_CAN_SHOW_FILE)) {
-		parent->Add(new Spacer(12.0f));
-		parent->Add(new Choice(di->T("Show in folder")))->OnClick.Add([this](UI::EventParams &) {
+		list->Add(new ChoiceGroup())->Add(new Choice(di->T("Show in folder")))->OnClick.Add([this](UI::EventParams &) {
 			System_ShowFileInFolder(zipPath_);
 		});
 	}
 
 	if (showDeleteCheckbox) {
-		parent->Add(new Spacer(12.0f));
-		parent->Add(new CheckBox(&deleteZipFile_, iz->T("Delete ZIP file")));
+		list->Add(new ChoiceGroup())->Add(new CheckBox(&deleteZipFile_, iz->T("Delete ZIP file")));
 	}
 }
 
@@ -161,10 +163,10 @@ void InstallZipScreen::CreateContentViews(UI::ViewGroup *parent) {
 	{
 		std::string_view question = iz->T("Install game from ZIP file?");
 
-		leftColumn->Add(new TextView(question));
-		leftColumn->Add(new TextView(shortFilename));
+		leftColumn->Add(new TextView(question))->SetWordWrap();
+		leftColumn->Add(new TextView(shortFilename))->SetWordWrap();
 		if (!zipFileInfo_.contentName.empty()) {
-			leftColumn->Add(new TextView(zipFileInfo_.contentName));
+			leftColumn->Add(new TextView(zipFileInfo_.contentName))->SetWordWrap();
 		}
 
 		if (zipFileInfo_.contents == ZipFileContents::ISO_FILE || zipFileInfo_.contents == ZipFileContents::PSX_DISC) {
@@ -246,7 +248,7 @@ void InstallZipScreen::CreateContentViews(UI::ViewGroup *parent) {
 	{
 		std::string_view question = iz->T("Import savedata from ZIP file");
 		leftColumn->Add(new TextView(question))->SetBig(true);
-		leftColumn->Add(new TextView(zipFileInfo_.gameTitle + ": " + zipFileInfo_.savedataDir));
+		leftColumn->Add(new TextView(zipFileInfo_.gameTitle + ": " + zipFileInfo_.savedataDir))->SetWordWrap();
 
 		Path savedataDir = GetSysDirectory(DIRECTORY_SAVEDATA);
 		ZipContainer zipFile = ZipOpenPath(zipPath_);
@@ -309,7 +311,7 @@ void InstallZipScreen::CreateContentViews(UI::ViewGroup *parent) {
 	if (destFolders_.size() > 1) {
 		leftColumn->Add(new TextView(iz->T("Install into folder")));
 		for (int i = 0; i < (int)destFolders_.size(); i++) {
-			leftColumn->Add(new RadioButton(&destFolderChoice_, i, GetFriendlyPath(destFolders_[i])));
+			leftColumn->Add(new RadioButton(&destFolderChoice_, i, GetFriendlyPath(destFolders_[i])))->SetRoundCorners();
 		}
 	} else if (destFolders_.size() == 1 && zipFileInfo_.contents != ZipFileContents::SAVE_DATA) {
 		leftColumn->Add(new TextView(iz->T("Install into folder")));
@@ -336,6 +338,14 @@ bool InstallZipScreen::key(const KeyInput &key) {
 		return UIDialogScreen::key(key);
 	}
 	return false;
+}
+
+// The top bar's back button comes this way too, not through key().
+void InstallZipScreen::TriggerFinish(DialogResult result) {
+	if (g_GameManager.GetState() != GameManagerState::IDLE) {
+		return;
+	}
+	UITwoPaneBaseDialogScreen::TriggerFinish(result);
 }
 
 void InstallZipScreen::OnInstall(UI::EventParams &params) {
@@ -369,14 +379,7 @@ void InstallZipScreen::update() {
 	auto iz = GetI18NCategory(I18NCat::INSTALLZIP);
 
 	using namespace UI;
-	if (g_GameManager.GetState() != GameManagerState::IDLE) {
-		if (backChoice_) {
-			backChoice_->SetEnabled(false);
-		}
-	} else {
-		if (backChoice_) {
-			backChoice_->SetEnabled(true);
-		}
+	if (g_GameManager.GetState() == GameManagerState::IDLE) {
 		std::string err = g_GameManager.GetInstallError();
 		if (!err.empty()) {
 			if (doneView_) {

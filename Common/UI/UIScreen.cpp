@@ -239,19 +239,13 @@ bool UIDialogScreen::key(const KeyInput &key) {
 	return retval;
 }
 
-void UIDialogScreen::sendMessage(UIMessage message, const char *value) {
-	Screen *screen = screenManager()->dialogParent(this);
-	if (screen) {
-		screen->sendMessage(message, value);
-	}
-}
-
 UIDialogScreen::~UIDialogScreen() {
 	System_NotifyUIEvent(UIEventNotification::DIALOG_CLOSED);
 }
 
 bool UIScreen::IsOnTop() const {
-	return screenManager()->topScreen() == this;
+	// Input listeners can ask from another thread before the screen has been pushed.
+	return screenManager() && screenManager()->topScreen() == this;
 }
 
 void UIScreen::OnBack(UI::EventParams &e) {

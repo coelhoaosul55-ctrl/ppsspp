@@ -94,6 +94,7 @@ struct HardHashTableEntry {
 static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x006b570008068310, 184, "strtok_r", },
 	{ 0x019ba2099fb88f3c, 48, "vector_normalize_t", },
+	{ 0x01aab24998b2c711, 14248, "syphonfilterls_collide", }, // Syphon Filter: Logan's Shadow (US)
 	{ 0x0266f96d740c7e03, 912, "memcpy", }, // Final Fantasy 4 (US)
 	{ 0x02bd2859045d2383, 240, "bcmp", },
 	{ 0x030507c9a1f0fc85, 92, "sceVfpuMatrix4RotX", },
@@ -203,6 +204,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x3966eef670a93781, 188, "memcpy", }, // SSX On Tour (EU, KR) - copies decoded video frames into the framebuffer
 	{ 0x39a651942a0b3861, 204, "tan", },
 	{ 0x3a3bc2b20a55bf02, 68, "memchr", },
+	{ 0x3a7eca9300d93ef9, 108, "kankabanchoutbr_bloom_threshold", }, // Kenka Banchou Bros: Tokyo Battle Royale
 	{ 0x3ab08b5659de1746, 40, "sceVfpuScalarSin", },
 	{ 0x3c421a9265f37ebc, 700, "memmove", }, // Final Fantasy 4 (US)
 	{ 0x3cbc2d50a3db59e9, 100, "strncmp", },
@@ -260,6 +262,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x5b9d7e9d4c905694, 196, "_calloc_r", },
 	{ 0x5bf7a77b028e9f66, 324, "sqrtf", },
 	{ 0x5c0b3edc0e48852c, 148, "memmove", }, // Dissidia 1 (US)
+	{ 0x5e071ffa361db822, 148, "lumines_vs_accept_wait", }, // Lumines (EU)
 	{ 0x5e898df42c4af6b8, 76, "wcsncmp", },
 	{ 0x5f473780835e3458, 52, "vclamp_q", },
 	{ 0x5fc58ed2c4d48b79, 40, "sceVfpuMatrix4Transform", },
@@ -317,6 +320,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0x7f1fc0dce6be120a, 404, "fmod", },
 	{ 0x8126a59ffa504614, 540, "brandish_download_frame", }, // Brandish, Zero no Kiseki, and Ao no Kiseki
 	{ 0x828b98925af9ff8f, 40, "vector_distance_t", },
+	{ 0x83a867988f0c9048, 580, "jeannedarc_frame_limit", }, // Jeanne d'Arc
 	{ 0x83ac39971df4b966, 336, "sqrtf", },
 	{ 0x84c6cd47834f4c79, 1284, "powf", },
 	{ 0x8734dc1d155ea493, 24, "vf2iz_q", },
@@ -494,6 +498,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0xe8ad7719be44e7c8, 276, "strchr", },
 	{ 0xeabb9c1b4f83d2b4, 52, "memset_jak", }, // Crisis Core (US), Jak and Daxter (this is a slow memset and needs to have slow timing)
 	{ 0xeb0f7bf63d52ece9, 88, "strncat", },
+	{ 0xeb106b4bcf26898c, 13416, "syphonfilter_update_actor", }, // Syphon Filter: Dark Mirror (US)
 	{ 0xeb8c0834d8bbc28c, 416, "fmodf", },
 	{ 0xec9ad8df944a770b, 180, "codedarms_stencil_check", }, // Coded Arms: Contagion (EUR)
 	{ 0xed8918f378e9a563, 628, "sd_gundam_g_generation_download_frame", }, // SD Gundam G Generation Overworld
@@ -522,6 +527,7 @@ static const HardHashTableEntry hardcodedHashes[] = {
 	{ 0xfa156c48461eeeb9, 24, "vf2id_q", },
 	{ 0xfb4253a1d9d9df9f, 20, "isnanf", },
 	{ 0xfd34a9ad94fa6241, 76, "__extendsfdf2", },
+	{ 0xfe1d389bb80250fb, 892, "granturismo_lcd_jitter", }, // Gran Turismo (EU)
 	{ 0xfe2566ad957054b7, 232, "suikoden1_and_2_download_frame_2", }, // Gensou Suikoden 1&2
 	{ 0xfe4f0280240008e9, 28, "vavg_q", },
 	{ 0xfe5dd338ab862291, 216, "memset", }, // Metal Gear Solid: Peace Walker demo
@@ -1546,14 +1552,17 @@ namespace MIPSAnalyst {
 		MipsOpcodeInfo info;
 		memset(&info, 0, sizeof(info));
 
-		if (!Memory::IsValidAddress(address)) {
+		// The memory that CPU sees (the Media Engine has its own).
+		const Memory::AddressSpace &space = cpu->Space();
+		if (!space.IsValidAddress(address)) {
 			info.opcodeAddress = address;
 			return info;
 		}
 
 		info.cpu = cpu;
 		info.opcodeAddress = address;
-		info.encodedOpcode = Memory::Read_Instruction(address);
+		_dbg_assert_((address & 3) == 0);
+		info.encodedOpcode = MIPSOpcode((address & 3) ? 0 : space.ReadUnchecked_U32(address));
 
 		MIPSOpcode op = info.encodedOpcode;
 		MIPSInfo opInfo = MIPSGetInfo(op);

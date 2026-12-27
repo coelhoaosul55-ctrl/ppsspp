@@ -37,6 +37,8 @@
 #include "Core/MemMapHelpers.h"
 #include "Core/Reporting.h"
 #include "Core/System.h"
+#include "Core/ELF/ParamSFO.h"
+#include "Core/Util/PSARUnpack.h"
 #include "Core/MIPS/MIPS.h"
 #include "Core/MIPS/MIPSCodeUtils.h"
 #include "Core/HLE/HLETables.h"
@@ -44,6 +46,7 @@
 #include "Core/HLE/sceKernelThread.h"
 #include "Core/HLE/sceKernelInterrupt.h"
 #include "Core/HLE/sceKernelModule.h"
+#include "Core/HLE/sceDisplay.h"
 #include "Core/HLE/sceFont.h"
 #include "Core/FileSystems/MetaFileSystem.h"
 #include "Core/HDRemaster.h"
@@ -77,12 +80,16 @@ enum
 	// Split syscall over GE execution
 	HLE_SPLIT_SYSCALL_OVER_GE = 0x200,
 	HLE_SPLIT_SYSCALL_PART2 = 0x400,
+	// A hook asked for a vblank wait, see hleWaitVblanksAfterNextSyscall().
+	HLE_AFTER_PENDING_VBLANK_WAIT = 0x800,
 };
 
 static std::vector<HLEModule> moduleDB;
 static int delayedResultEvent = -1;
 static int hleAfterSyscall = HLE_AFTER_NOTHING;
 static const char *hleAfterSyscallReschedReason;
+static SceUID pendingVblankWaitThread = 0;
+static int pendingVblankWaits = 0;
 
 #define MAX_SYSCALL_RECURSION 16
 
@@ -227,9 +234,10 @@ DisableHLEFlags AlwaysDisableHLEFlags() {
 	// All these are found in game discs, and are basically dependency-less libraries that we
 	// can just run as-is, no need for HLE. Games always ship these if they use them.
 	//
-	// sceFont is the odd one out: the module is on the disc like the others, but it reads its fonts
-	// from flash0:/font, so it is only usable with a firmware dump installed - see
-	// HLECheckModuleAvailability, which puts the HLE back when those fonts aren't there.
+	// sceFont is on the disc like the others, but stays HLE by default. The real one allocates different
+	// amounts from the game than our HLE, which moves the game's later allocations and breaks cheats and
+	// RetroAchievements made with the HLE (Gran Turismo, #23320). Games that need the real one are listed
+	// under DisableHLESceFont in compat.ini.
 	//
 	// sceParseUri and sceParseHttp are not here - those two are also in the firmware, and
 	// sceUtility can load them (modules 0x103 and 0x104), so unlike the rest a game may import them
@@ -241,8 +249,7 @@ DisableHLEFlags AlwaysDisableHLEFlags() {
 	return DisableHLEFlags::scePsmf | DisableHLEFlags::scePsmfPlayer | DisableHLEFlags::sceCcc |
 		DisableHLEFlags::sceDeflt | DisableHLEFlags::sceAdler | DisableHLEFlags::sceMd5 |
 		DisableHLEFlags::sceSha256 | DisableHLEFlags::sceMt19937 | DisableHLEFlags::sceSfmt19937 |
-		DisableHLEFlags::sceHeap | DisableHLEFlags::sceFont |
-		DisableHLEFlags::sceMpeg | DisableHLEFlags::sceMp4;
+		DisableHLEFlags::sceHeap | DisableHLEFlags::sceMpeg | DisableHLEFlags::sceMp4;
 }
 
 // Which modules we're HLE-ing is part of the machine's state, not a live setting: it's decided
@@ -335,8 +342,8 @@ bool ShouldHLEModule(std::string_view modname, bool *wasDisabledManually) {
 	bool disabled = meta->disableFlag & GetDisableHLEFlags();
 	if (disabled) {
 		if (wasDisabledManually) {
-			// We don't show notifications if a flag has "graduated".
-			if (!(meta->disableFlag & AlwaysDisableHLEFlags())) {
+			// We don't show notifications if a flag has "graduated", or was set by compat.ini.
+			if (((DisableHLEFlags)g_Config.iDisableHLE & meta->disableFlag) && !(meta->disableFlag & AlwaysDisableHLEFlags())) {
 				*wasDisabledManually = true;
 			}
 		}
@@ -428,20 +435,41 @@ static bool DiscHasModule(std::string_view filename) {
 	Walker walker{ filename };
 	return walker.Search("disc0:/", 0);
 }
+// A game asks for a minimum firmware (PSP_SYSTEM_VER), and on a PSP running an older one it doesn't
+// boot. Here it does, but the older firmware's modules can lack exports it imports: Monster Hunter
+// Portable 3rd HD wants 6.36, and 5.55's mpeg.prx has no sceMpegAvcConvertToYuv420, so the intro
+// is all green. Returns false only if an installed firmware says it's older than that.
+static bool InstalledFirmwareNewEnough() {
+	const int required = g_paramSFO.GetSystemVersion();
+	if (required == 0) {
+		return true;
+	}
+	InstalledFirmwareInfo installed;
+	ReadInstalledFirmwareInfo(g_Config.nandRootDirectory, &installed, false);
+	const int installedVersion = ParamSFOData::VersionToInt(installed.version);
+	if (installedVersion == 0 || installedVersion >= required) {
+		return true;
+	}
+	INFO_LOG(Log::HLE, "The game wants firmware %s, but %s is installed - its modules aren't used.",
+		g_paramSFO.GetValueString("PSP_SYSTEM_VER").c_str(), installed.version.c_str());
+	return false;
+}
+
 void HLECheckModuleAvailability() {
 	g_unavailableDisableFlags = (DisableHLEFlags)0;
 
+	const bool firmwareNewEnough = InstalledFirmwareNewEnough();
+
 	// libfont.prx/sceFont is shipped on game discs but reads its fonts from flash0:/font and has
-	// nothing to fall back on, so the fonts are required.
+	// nothing to fall back on, so the fonts are required. Checked for every game, since the per-game
+	// config that can ask for the real module isn't loaded yet.
 	if (g_RemasterHLEFonts) {
 		// Overrides the setting and the compat flag too.
 		g_unavailableDisableFlags |= DisableHLEFlags::sceFont;
 		INFO_LOG(Log::HLE, "This HD remaster needs the HLE sceFont and our fonts.");
-	} else if (AlwaysDisableHLEFlags() & DisableHLEFlags::sceFont) {
-		if (!NandFontsComplete()) {
-			g_unavailableDisableFlags |= DisableHLEFlags::sceFont;
-			INFO_LOG(Log::HLE, "flash0:/font doesn't have this firmware's fonts - using the HLE sceFont rather than the disc's.");
-		}
+	} else if (!NandFontsComplete()) {
+		g_unavailableDisableFlags |= DisableHLEFlags::sceFont;
+		INFO_LOG(Log::HLE, "flash0:/font doesn't have this firmware's fonts - the disc's sceFont can't be used.");
 	}
 
 	// Ask AlwaysDisableHLEFlags rather than the setting: these two are on by default now, so the
@@ -454,7 +482,7 @@ void HLECheckModuleAvailability() {
 	// every boot would be noise; NotifyLoadStatusMp4 says it instead, when something actually asks.
 	if (AlwaysDisableHLEFlags() & DisableHLEFlags::sceMp4) {
 		const Path kd = g_Config.nandRootDirectory / "flash0" / "kd";
-		if (!pspFileSystem.GetFileInfo("flash0:/kd/libmp4.prx").exists ||
+		if (!firmwareNewEnough || !pspFileSystem.GetFileInfo("flash0:/kd/libmp4.prx").exists ||
 			!pspFileSystem.GetFileInfo("flash0:/kd/mp4msv.prx").exists) {
 			g_unavailableDisableFlags |= DisableHLEFlags::sceMp4;
 			INFO_LOG(Log::HLE, "%s doesn't have libmp4.prx and mp4msv.prx - using the HLE sceMp4.",
@@ -466,9 +494,10 @@ void HLECheckModuleAvailability() {
 	// something to interrupt the player over. Worth a line in the log, since it explains why a
 	// video looks different from how it looks with the real module.
 	if (AlwaysDisableHLEFlags() & DisableHLEFlags::sceMpeg) {
-		if (!pspFileSystem.GetFileInfo("flash0:/kd/mpeg.prx").exists && !DiscHasModule("mpeg.prx")) {
+		// A copy on the disc is the one the game was made for, whatever the firmware.
+		if ((!firmwareNewEnough || !pspFileSystem.GetFileInfo("flash0:/kd/mpeg.prx").exists) && !DiscHasModule("mpeg.prx")) {
 			g_unavailableDisableFlags |= DisableHLEFlags::sceMpeg;
-			INFO_LOG(Log::HLE, "Neither flash0:/kd nor the disc has mpeg.prx - using the HLE sceMpeg.");
+			WARN_LOG(Log::HLE, "No usable mpeg.prx in flash0:/kd or on the disc - using the HLE sceMpeg.");
 		}
 	}
 }
@@ -513,6 +542,12 @@ void HLEDoState(PointerWrap &p) {
 	}
 
 	g_stackSize = 0;
+	// Not saved: at worst a frame goes without a hook's wait.
+	if (p.mode == p.MODE_READ) {
+		hleAfterSyscall &= ~HLE_AFTER_PENDING_VBLANK_WAIT;
+		pendingVblankWaitThread = 0;
+		pendingVblankWaits = 0;
+	}
 	Do(p, delayedResultEvent);
 	CoreTiming::RestoreRegisterEvent(delayedResultEvent, "HLEDelayedResult", hleDelayResultFinish);
 
@@ -537,7 +572,14 @@ void HLEDoState(PointerWrap &p) {
 			Do(p, actionTypeID);
 			if (actionTypeID != -1) {
 				if (p.mode == p.MODE_READ) {
-					action = __KernelCreateAction(actionTypeID);
+					// The modules only restore their saved type IDs later, so the IDs here are looked up in this
+					// session's boot numbering. Up to 1.20 that had no exit callback type, which moved sceMpeg's,
+					// sceFont's and sceNet's up by one, and a state saved after loading such a state keeps its
+					// numbering. So the type is picked by the section name its state starts with.
+					if (!p.CheckRead(16)) {
+						return;
+					}
+					action = __KernelCreateActionForState(actionTypeID, *p.GetPPtr());
 					if (!action) {
 						ERROR_LOG(Log::SaveState, "Unable to load state: unknown action type %d", actionTypeID);
 						p.SetError(p.ERROR_FAILURE);
@@ -552,7 +594,12 @@ void HLEDoState(PointerWrap &p) {
 
 void HLEShutdown() {
 	hleAfterSyscall = HLE_AFTER_NOTHING;
+	pendingVblankWaitThread = 0;
+	pendingVblankWaits = 0;
 	moduleDB.clear();
+	for (auto &call : enqueuedMipsCalls) {
+		delete call.action;
+	}
 	enqueuedMipsCalls.clear();
 	for (auto p : mipsCallActions) {
 		delete p;
@@ -850,6 +897,16 @@ void hleSplitSyscallOverGe() {
 	hleAfterSyscall |= HLE_SPLIT_SYSCALL_OVER_GE;
 }
 
+// A hook isn't a syscall: the CPU carries on with the hooked instruction in whatever thread is current,
+// so it can't switch threads, and a wait it starts only takes effect at the next syscall, which then
+// returns the wait's 0 instead of its own result. So the wait starts once that syscall is done, and
+// ends with its result.
+void hleWaitVblanksAfterNextSyscall(int vblanks) {
+	pendingVblankWaitThread = __KernelGetCurThread();
+	pendingVblankWaits = vblanks;
+	hleAfterSyscall |= HLE_AFTER_PENDING_VBLANK_WAIT;
+}
+
 void hleEatMicro(int usec) {
 	hleEatCycles((int) usToCycles(usec));
 }
@@ -1031,6 +1088,17 @@ static void hleFinishSyscall(MIPSState *mips, const HLEFunction *info) {
 		splitSyscallEatCycles = 0;
 	}
 
+	// Left for a later syscall if this one is from an interrupt handler or another thread, or already
+	// waits or yields.
+	int keepAfterSyscall = HLE_AFTER_NOTHING;
+	if (hleAfterSyscall & HLE_AFTER_PENDING_VBLANK_WAIT) {
+		if (__KernelGetCurThread() == pendingVblankWaitThread && !__IsInInterrupt() && (hleAfterSyscall & (HLE_AFTER_RESCHED | HLE_AFTER_RESCHED_CALLBACKS)) == 0) {
+			__DisplayWaitForVblanks("vblank waited after hook", pendingVblankWaits, false, mips->r[MIPS_REG_V0]);
+		} else {
+			keepAfterSyscall = HLE_AFTER_PENDING_VBLANK_WAIT;
+		}
+	}
+
 	if (hleAfterSyscall & HLE_AFTER_CORETIMING_FORCE_CHECK) {
 		CoreTiming::ForceCheck(mips);
 	}
@@ -1054,13 +1122,13 @@ static void hleFinishSyscall(MIPSState *mips, const HLEFunction *info) {
 	if ((hleAfterSyscall & HLE_AFTER_DEBUG_BREAK) != 0) {
 		if (!hleExecuteDebugBreak(info)) {
 			// We'll do it next syscall.
-			hleAfterSyscall = HLE_AFTER_DEBUG_BREAK;
+			hleAfterSyscall = HLE_AFTER_DEBUG_BREAK | keepAfterSyscall;
 			hleAfterSyscallReschedReason = 0;
 			return;
 		}
 	}
 
-	hleAfterSyscall = HLE_AFTER_NOTHING;
+	hleAfterSyscall = keepAfterSyscall;
 	hleAfterSyscallReschedReason = 0;
 }
 

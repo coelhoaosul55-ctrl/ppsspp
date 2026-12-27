@@ -79,13 +79,23 @@ static void UseLargeMem(int memsize) {
 	}
 }
 
-void DumpBlockDeviceAsync(std::shared_ptr<BlockDevice> bd, Path destPath, std::string title) {
-	NPDRMDemoBlockDevice *npdrmDemoBD = dynamic_cast<NPDRMDemoBlockDevice *>(bd.get());
+void DumpBlockDeviceAsync(const std::shared_ptr<BlockDevice> &mountedBD, const Path &sourcePath, Path destPath, std::string title) {
+	NPDRMDemoBlockDevice *npdrmDemoBD = dynamic_cast<NPDRMDemoBlockDevice *>(mountedBD.get());
 	if (npdrmDemoBD) {
 		INFO_LOG(Log::System, "Dumping NPDRM demo ISO... (%s)", destPath.c_str());
-		std::thread dumpThread([bd, title, destPath]() {
+		std::thread dumpThread([sourcePath, title, destPath]() {
 			SetCurrentThreadName("DumpBlockDevice");
 			AndroidJNIThreadContext jniContext;  // destPath can be a content URI.
+			// The dump opens the file itself: the mounted block device reads through the game's file loader,
+			// which is deleted when the game shuts down, and the dump may still be running then.
+			IdentifiedFileType type;
+			std::string errorString;
+			std::unique_ptr<FileLoader> loader(ResolveFileLoaderTarget(ConstructFileLoader(sourcePath), &type, &errorString));
+			std::unique_ptr<BlockDevice> bd(loader ? ConstructBlockDevice(loader.get(), &errorString) : nullptr);
+			if (!bd) {
+				ERROR_LOG(Log::System, "Failed to open %s for NPDRM demo ISO dump: %s", sourcePath.c_str(), errorString.c_str());
+				return;
+			}
 			File::CreateFullPath(destPath.NavigateUp());
 			if (File::Exists(destPath)) {
 				INFO_LOG(Log::System, "Dump file already exists, skipping: %s", destPath.c_str());
@@ -118,6 +128,29 @@ void DumpBlockDeviceAsync(std::shared_ptr<BlockDevice> bd, Path destPath, std::s
 	}
 }
 
+static bool HasUmdPlaylist(const std::shared_ptr<BlockDevice> &bd) {
+	SequentialHandleAllocator handles;
+	ISOFileSystem iso(&handles, bd);
+	return iso.GetFileInfo("/UMD_VIDEO/PLAYLIST.UMD").exists || iso.GetFileInfo("/UMD_AUDIO/PLAYLIST.UMD").exists;
+}
+
+// Detect and choose the correct media volume for multi-volume disc images
+static std::shared_ptr<BlockDevice> ChooseMediaVolume(FileLoader *fileLoader, const std::shared_ptr<BlockDevice> &bd) {
+	u32 secondStart, secondBlocks;
+	// Use the 1st volume if there's no 2nd one (the cheaper check, and the usual case), or if it
+	// already has the UMD-Video playlist.
+	if (!FindMediaVolume(bd.get(), &secondStart, &secondBlocks) || HasUmdPlaylist(bd)) {
+		return bd;
+	}
+	auto second = std::make_shared<PartitionBlockDevice>(fileLoader, bd, secondStart, secondBlocks);
+	// Validate that found 2nd volume has valid UMD-Video content
+	if (!HasUmdPlaylist(second)) {
+		return bd;
+	}
+	INFO_LOG(Log::Loader, "Using the media volume at block %u of %s", secondStart, fileLoader->GetPath().c_str());
+	return second;
+}
+
 bool MountGameISO(FileLoader *fileLoader, std::string *errorString) {
 	std::shared_ptr<IFileSystem> fileSystem;
 	std::shared_ptr<IFileSystem> blockSystem;
@@ -130,6 +163,11 @@ bool MountGameISO(FileLoader *fileLoader, std::string *errorString) {
 		if (!bd) {
 			// Can only fail if the ISO is bad.
 			return false;
+		}
+
+		// If launching via XMB and the disc has no bootable game, mount the media volume instead.
+		if (PSP_CoreParameter().fileToStart.GetFilename() == "vshmain.prx" && !UmdHasBootableGame(bd)) {
+			bd = ChooseMediaVolume(fileLoader, bd);
 		}
 
 		auto iso = std::make_shared<ISOFileSystem>(&pspFileSystem, bd);
@@ -347,10 +385,9 @@ static std::string FindGameUpdatePBOOT(const std::string &discId, const std::str
 	// update built in, and booting the stock update would replace its executable.
 	const std::string updateAppVer = sfo.GetValueString("APP_VER");
 	const std::string discAppVer = g_paramSFO.GetValueString("APP_VER");
-	int updateMajor, updateMinor, discMajor, discMinor;
-	if (sscanf(updateAppVer.c_str(), "%d.%d", &updateMajor, &updateMinor) == 2 &&
-		sscanf(discAppVer.c_str(), "%d.%d", &discMajor, &discMinor) == 2 &&
-		(updateMajor < discMajor || (updateMajor == discMajor && updateMinor <= discMinor))) {
+	const int updateVer = ParamSFOData::VersionToInt(updateAppVer);
+	const int discVer = ParamSFOData::VersionToInt(discAppVer);
+	if (updateVer > 0 && discVer > 0 && updateVer <= discVer) {
 		NOTICE_LOG(Log::Loader, "Ignoring '%s': its app version %s isn't newer than the disc's %s",
 			path.c_str(), updateAppVer.c_str(), discAppVer.c_str());
 		return std::string();
@@ -399,6 +436,12 @@ static void InstallDrmBBPackage(const std::string &discId) {
 
 	bool hasEboot = false;
 	for (const DrmBBFile &file : files) {
+		// The names come from the package and are written into the game's folder.
+		if (!IsSafePathComponent(file.name)) {
+			WARN_LOG(Log::Loader, "Not installing %sEBOOT.PBP: bad file name '%s'", dir.c_str(), file.name.c_str());
+			g_OSD.RemoveProgressBar(osdId, false, 0.0f);
+			return;
+		}
 		if (file.name == "EBOOT.PBP") {
 			hasEboot = true;
 		} else if (endsWith(file.name, ".PRX")) {
@@ -557,6 +600,11 @@ bool Load_PSP_ELF_PBP(FileLoader *fileLoader, std::string_view discId, bool load
 	if (PSP_CoreParameter().mountIsoLoader != nullptr) {
 		std::shared_ptr<BlockDevice> bd(ConstructBlockDevice(PSP_CoreParameter().mountIsoLoader, error_string));
 		if (bd) {
+			// If launching via XMB, mount the media volume if the disc has one.
+			if (fileLoader->GetPath().GetFilename() == "vshmain.prx") {
+				bd = ChooseMediaVolume(PSP_CoreParameter().mountIsoLoader, bd);
+			}
+
 			auto umd2 = std::make_shared<ISOFileSystem>(&pspFileSystem, bd);
 			auto blockSystem = std::make_shared<ISOBlockSystem>(umd2);
 

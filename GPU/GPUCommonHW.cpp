@@ -584,6 +584,17 @@ u32 GPUCommonHW::CheckGPUFeatures() const {
 
 	if (draw_->GetDeviceCaps().fragmentShaderFullPrecisionFloat) {
 		features |= GPU_USE_FULL_PRECISION_IN_FRAGMENT;
+		if (PSP_CoreParameter().compat.flags().ScreenLinearColors) {
+			features |= GPU_USE_SCREEN_LINEAR_COLOR;
+		}
+	}
+
+	if (draw_->GetDeviceCaps().fragmentShaderDepthWriteSupported) {
+		features |= GPU_USE_FRAGMENT_DEPTH_WRITE;
+	}
+
+	if (!draw_->GetShaderLanguageDesc().depthMinusOneToOne) {
+		features |= GPU_USE_ZERO_TO_ONE_DEPTH;
 	}
 
 	if (draw_->GetDeviceCaps().depthClampSupported) {
@@ -781,25 +792,13 @@ void GPUCommonHW::InvalidateCache(u32 addr, int size, GPUInvalidationType type) 
 bool GPUCommonHW::FramebufferDirty() {
 	if (!framebufferManager_)
 		return true;
-	VirtualFramebuffer *vfb = framebufferManager_->GetDisplayVFB();
-	if (vfb) {
-		bool dirty = vfb->dirtyAfterDisplay;
-		vfb->dirtyAfterDisplay = false;
-		return dirty;
-	}
-	return true;
+	return framebufferManager_->ConsumeDisplayDirty(false);
 }
 
 bool GPUCommonHW::FramebufferReallyDirty() {
 	if (!framebufferManager_)
 		return true;
-	VirtualFramebuffer *vfb = framebufferManager_->GetDisplayVFB();
-	if (vfb) {
-		bool dirty = vfb->reallyDirtyAfterDisplay;
-		vfb->reallyDirtyAfterDisplay = false;
-		return dirty;
-	}
-	return true;
+	return framebufferManager_->ConsumeDisplayDirty(true);
 }
 
 void GPUCommonHW::ExecuteOp(u32 op, u32 diff) {
@@ -910,10 +909,9 @@ void GPUCommonHW::Execute_Prim(u32 op, u32 diff) {
 	}
 
 	// See the documentation for gstate_c.blueToAlpha.
-	// With framebuffer fetch, the shader applies the masks and logic ops to the real bits, which gets the whole
-	// sequence right (OutRun 2006's water mask comes out like the software renderer's), so it isn't needed there.
 	bool blueToAlpha = false;
-	if (PSP_CoreParameter().compat.flags().BlueToAlpha && !gstate_c.Use(GPU_USE_FRAMEBUFFER_FETCH)) {
+	if (PSP_CoreParameter().compat.flags().BlueToAlpha &&
+		!(PSP_CoreParameter().compat.flags().NoBlueToAlphaWithFetch && gstate_c.Use(GPU_USE_FRAMEBUFFER_FETCH))) {
 		if (gstate_c.framebufFormat == GEBufferFormat::GE_FORMAT_565 && gstate.getColorMask() == 0x0FFFFF && !gstate.isLogicOpEnabled()) {
 			blueToAlpha = true;
 			gstate_c.framebufFormat = GEBufferFormat::GE_FORMAT_4444;
@@ -1034,8 +1032,8 @@ void GPUCommonHW::Execute_Prim(u32 op, u32 diff) {
 		}
 		NoteSelfTextureDraw(vfb, drawnBounds);
 	}
-	if (PSP_CoreParameter().compat.flags().TolerantDepthEqual) {
-		UpdateTolerantDepthEqual();
+	if (draw_->GetBugs().Has(Draw::Bugs::EQUAL_DEPTH_TEST_BROKEN)) {
+		UpdateShaderDepthEqual();
 	}
 
 	// For now, turn off culling on platforms where we don't have SIMD bounding box tests, like RISC-V.
@@ -1406,8 +1404,8 @@ void GPUCommonHW::Execute_Bezier(u32 op, u32 diff) {
 	if (vfb && PSP_CoreParameter().compat.flags().SelfTextureCopyTracksDraws) {
 		NoteSelfTextureDraw(vfb, ScissorBounds());
 	}
-	if (PSP_CoreParameter().compat.flags().TolerantDepthEqual) {
-		UpdateTolerantDepthEqual();
+	if (draw_->GetBugs().Has(Draw::Bugs::EQUAL_DEPTH_TEST_BROKEN)) {
+		UpdateShaderDepthEqual();
 	}
 
 	int bytesRead = 0;
@@ -1489,8 +1487,8 @@ void GPUCommonHW::Execute_Spline(u32 op, u32 diff) {
 	if (vfb && PSP_CoreParameter().compat.flags().SelfTextureCopyTracksDraws) {
 		NoteSelfTextureDraw(vfb, ScissorBounds());
 	}
-	if (PSP_CoreParameter().compat.flags().TolerantDepthEqual) {
-		UpdateTolerantDepthEqual();
+	if (draw_->GetBugs().Has(Draw::Bugs::EQUAL_DEPTH_TEST_BROKEN)) {
+		UpdateShaderDepthEqual();
 	}
 
 	int bytesRead = 0;
@@ -1574,18 +1572,17 @@ void GPUCommonHW::NoteSelfTextureDraw(const VirtualFramebuffer *vfb, DrawnBounds
 	bounds.y1 += gstate_c.curRTOffsetY;
 	bounds.y2 += gstate_c.curRTOffsetY;
 	gstate_c.queuedSelfTextureDraws.Add(bounds);
-	if (hasCopy) {
-		framebufferManager_->NoteDrawAfterSelfTextureCopy(bounds);
-	}
 }
 
-// See TolerantDepthEqual in compat.ini. Changes to the depth state flush first, so this is the first draw with it.
-void GPUCommonHW::UpdateTolerantDepthEqual() {
-	const bool tolerant = gstate.isDepthTestEnabled() && gstate.getDepthTestFunction() == GE_COMP_EQUAL &&
-		!gstate.isDepthWriteEnabled() && !gstate.isModeThrough();
-	if (tolerant != gstate_c.tolerantDepthEqual) {
-		gstate_c.tolerantDepthEqual = tolerant;
-		gstate_c.Dirty(DIRTY_DEPTHSTENCIL_STATE | DIRTY_VIEWPORT_UNIFORMS);
+// Only called with Bugs::EQUAL_DEPTH_TEST_BROKEN. Changes to the depth state flush first, so this is the first draw with it.
+void GPUCommonHW::UpdateShaderDepthEqual() {
+	const bool needsShader = gstate.isDepthTestEnabled() && gstate.getDepthTestFunction() == GE_COMP_EQUAL && !gstate.isModeClear() &&
+		framebufferManager_->UseBufferedRendering() && framebufferManager_->GetMSAALevel() == 0;
+	if (needsShader != gstate_c.depthEqualNeedsShader || (!needsShader && gstate_c.shaderDepthEqual)) {
+		gstate_c.depthEqualNeedsShader = needsShader;
+		// The backend decides on shaderDepthEqual.
+		gstate_c.shaderDepthEqual = false;
+		gstate_c.Dirty(DIRTY_BLEND_STATE | DIRTY_DEPTHSTENCIL_STATE | DIRTY_FRAGMENTSHADER_STATE);
 	}
 }
 
@@ -1593,7 +1590,7 @@ void GPUCommonHW::Execute_TexFlush(u32 op, u32 diff) {
 	// Games call this when they need the effect of drawing to be visible to texturing.
 	// And for a bunch of other reasons, but either way, this is what we need to do.
 	// It's possible we could also use this as a hint for the texture cache somehow.
-	framebufferManager_->DiscardSelfTextureCopy();
+	framebufferManager_->NotifyTexFlush();
 }
 
 void GPUCommonHW::FlushPendingDrawing() {

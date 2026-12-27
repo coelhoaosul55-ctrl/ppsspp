@@ -27,10 +27,259 @@ To download fresh development builds for Android, Windows and Mac, [go to the /d
 
 For game compatibility, see [community compatibility feedback](https://report.ppsspp.org/games).
 
+What's new in 2.0.2
+-------------------
+
+2.0.2 fixes more problems reported with 2.0 and 2.0.1, savestates from older versions that failed to load, and many crashes from Google Play reports.
+
+- Game fixes
+  - Fate/Unlimited Codes, Bleach: Heat the Soul 1 to 7, the Kamen Rider Climax Heroes games, Burnout Dominator and Crazy Taxi: Fare Wars no longer run at double speed in ad hoc multiplayer ([#23511], [#23514], [#23533])
+  - God of War: Ghost of Sparta: no more dropped frames and one-frame glitches on characters in heavy scenes, like the streets of Sparta ([#23509])
+  - Jeanne d'Arc runs at an even 30fps, or 60fps with "Limit framerate to 30 fps" off ([#23510])
+  - Silent Hill: Shattered Memories: the flashlight fixed in more scenes ([#23566])
+  - WWE SmackDown vs. Raw 2008 to 2011: fix crowd rendering ([#23556])
+  - Miami Vice: The Game and Sonic Rivals: depth of field and bloom no longer turn into blocks with Texture filtering set to Nearest ([#23548])
+  - Games that need a newer firmware than the one installed play their videos again ([#23588])
+  - Games that use a slash in their savedata names can save again ([#23577])
+  - Mobile Train Simulator: the clock, speed and distance show over the video ([#23555])
+
+- Savestates
+  - Savestates from older versions that failed to load now load, including states from 1.12, states saved during a video in 1.20, and states saved after a game closed its fonts ([#23527], [#23529], [#23545])
+  - A savestate that fails to load no longer always claims to be from a newer version ([#23528])
+
+- PSP firmware and XMB
+  - New option to launch the XMB at startup, and `--xmb` as an alias for `--vsh` ([#23541])
+
+- Multiplayer
+  - The ad hoc server list shows server status, server screen shows player count and uptime ([#23540])
+  - A notice when your MAC address can't be used in ad hoc, which kept other players from connecting to you. Half the addresses generated before 2020 have this problem ([#23576])
+
+- Graphics
+  - Move the flat screen stereo support out of Developer Tools. Add a new separation setting, and its own settings page. It now works on Metal too ([#23553], [#23563])
+  - VR: 3D in MotorStorm: Arctic Edge and Ultimate Ghosts 'n Goblins, by lvonasek ([#23515])
+  - GPU driver fixes: stray triangles across the screen on Mali with OpenGL ES 2.0, like in God of War: Ghost of Sparta ([#23560]), shaders failing to compile on Intel HD Graphics 2000 and 3000 with OpenGL ([#23571]), the sharp bilinear upscaling shader on Mali-400 ([#23577]), and older Intel, AMD and NVIDIA GPUs with Metal on Mac ([#23562])
+
+- User interface
+  - Cheats get an info button that shows what each line of a cheat does, and where in the game it writes ([#23532])
+  - The game's start intro is no longer covered by the loading screen ([#23530])
+
+- Platform support
+  - Android
+    - Remote ISO can serve a folder on an SD card again, and touch control vibration works on more phones ([#23530])
+    - One UI fix, crash and ANR fixes from Google Play reports ([#23512], [#23513], [#23524], [#23525], [#23543], [#23561], [#23578], [#23591])
+  - Meta Quest: the regular (non-VR) build no longer shows a black window ([#23568])
+  - libretro: controller vibration reaches the frontend, by MisaelVieira93 ([#23587])
+
+What's new in 2.0.1
+-------------------
+
+2.0.1 fixes the most common problems reported with 2.0, many crashes from Google Play reports, and several slowdowns on phones.
+
+- Game fixes
+  - UNO: the cards are dealt again ([#23346])
+  - Star Wars: The Force Unleashed: the ad hoc host no longer freezes on "Game Abandoned" at the end of a match ([#23433])
+  - Monster Hunter Portable 2nd G: no longer loses the connection when fast-forwarding while searching for a Gathering Hall ([#23435])
+  - Colin McRae Rally 2005 Plus: no longer stuck at normal speed (no fast-forward, no savestates) with networking on and no ad hoc server to connect to ([#23478])
+  - Silent Hill: Shattered Memories: the left part of the screen is no longer unlit during door animations, and the flashlight no longer lights up the wall behind trees ([#23361], [#23419])
+  - UFC Undisputed 2010 and SmackDown vs. Raw 2008: no more dark lines across the fighters' models ([#23466])
+  - Infected: videos show properly again, and videos in Judie no Atelier are no longer stretched ([#23380])
+  - The SBK Superbike games no longer complain about memory stick space, and can save ([#23409])
+  - Dream Club: character outlines are no longer too wide ([#23391])
+  - Gran Turismo: the picture no longer shakes. The game moved the camera by half a pixel every other frame, to blend into antialiasing on the PSP's slow LCD ([#23486])
+  - Cars Race-O-Rama: no more white patches on the ground on Mali phones ([#23494])
+  - Fixed crashes in PMP video playback ([#23367], [#23479]). Reverb is more accurate, and the same on all platforms ([#23445])
+
+- Fonts, cheats and RetroAchievements
+  - Game fonts are drawn by PPSSPP's own sceFont again instead of the game's copy of the real one, which moved the game's memory around. Cheats and RetroAchievements made with earlier versions (like in Gran Turismo) work again ([#23408]). The few games that need the real one still use it, and ours now picks the same fonts, and draws Korean text and text shadows like a PSP ([#23434])
+  - The same fix for games that load the firmware's video library ([#23446])
+  - RetroAchievements fixes: homebrew PBP hashing, and hardcore mode now also blocks the WebSocket debugger ([#23335])
+
+- PSP firmware and XMB
+  - Disc images in the current games folder show up in the XMB's game list, like with custom firmware ([#23461])
+  - PS1 EBOOTs, including converted ones, can be launched from the XMB, and converted ones no longer hang with firmware 3.95 to 5.05 ([#23396])
+  - Firmware 1.00 can boot the XMB ([#23341]). Firmware updaters are no longer started as games, and the install screen shows the installed firmware and can launch the XMB ([#23316])
+
+- Performance
+  - Fixed slowdowns in 2.0 on phones, in Wipeout Pure, God of War, Burnout Dominator and others ([#23384], [#23413]). Vulkan no longer uses centroid sampling, which slowed down many mid- and high-end phones ([#23379])
+  - Fast memory is turned back on for everyone who had turned it off, since the CPU emulation is much slower without it. The setting moved to the developer settings ([#23441])
+  - MotorStorm: Arctic Edge and MX vs. ATV Untamed are much faster at higher rendering resolutions ([#23395], [#23399]), and so is the blur in Dragon Ball Z: Tenkaichi Tag Team ([#23400])
+  - OpenGL on Mali is much faster in games that copy the screen a lot, like God of War: Chains of Olympus and Jak and Daxter ([#23464], [#23465]). Curved surfaces are faster on Mali ([#23449])
+  - Audio is mixed on the emulation thread by default, which is faster on phones ([#23416], [#23440])
+
+- Graphics
+  - New "3D camera hacks" settings, turned on per game: field of view scale and aspect ratio, for a wider view or a widescreen picture, and the camera offsets from VR (distance, up/down, left/right and tilt), which now work on all backends without a headset ([#23436], [#23448], [#23477], [#23493])
+  - OpenGL fixes for GL 3.0-3.2 drivers (Panfrost), S3TC textures, and a hang creating framebuffers ([#23403], [#23406])
+  - GPU driver workarounds: shader compile crashes and wrong colors on PowerVR in Vulkan ([#23417], [#23423]), MSAA speckles on Adreno 6xx ([#23373]). Mali-G1-Ultra is recognized for hardware texture scaling, by Gong-Mi ([#23393])
+  - Texture packs and texture dumping no longer pick up PPSSPP's own dialog font ([#23330])
+
+- Multiplayer
+  - Ad hoc matching fixes, by dogo ([#23347], [#23348]). New ad hoc server: driftys aemu (India), by driftywinds ([#23332]). The ad hoc relay no longer crashes when it can't listen, or hangs on connection failures ([#23469])
+
+- User interface
+  - "Take screenshot" in the pause menu ([#23341]). Slider values can be typed with the system keyboard on Android ([#23382], [#23338]). Popups stay centered when the window is resized ([#23448]). Context menus scroll when they don't fit, and sit right below their button ([#23480])
+  - A leftover assets folder from an older version no longer slows everything down ([#23371])
+
+- Platform support
+  - Android
+    - On AYN devices, the game no longer goes to a second display that isn't there. A new "Play on this screen" button brings the game back from a TV ([#23314])
+    - Choosing "Use App Private Data" on the first start no longer makes saving settings fail ([#23394])
+    - Many crash and ANR fixes from Google Play reports ([#23368], [#23438], [#23456], [#23457], [#23459], [#23468], [#23491])
+  - iOS and Mac
+    - Fixed the startup crash on the iPad Air 2, and other problems on older GPUs ([#23337], [#23366], [#23455], [#23463])
+    - Games in iCloud Drive are downloaded in the background before they start, and the iPad app can run in a window ([#23321]). Overlay image fixes on iOS ([#23350]). New macOS app icons ([#23429])
+  - Windows: stays in fullscreen when minimized and restored ([#23370]). UWP: fixed crashes starting games on x64 ([#23339], [#23490]), and B on Xbox no longer exits the app ([#23450])
+  - VR: fixed swapped eyes in Colin McRae Rally 2005, and a new setting to swap them ([#23372])
+  - Nintendo Switch: fixed "Memory init failed" on some launches, by Davidkostanyan ([#23344])
+  - libretro: shader caches are kept, by Baistus ([#23442])
+
+- Other
+  - Fixed memory corruption from damaged or crafted savedata, PARAM.SFO, PMF, PGF, ELF and CSO files. PS1 CHD images that store the track 1 pregap load correctly. A disc only installs its firmware updater automatically if the updater is encrypted and newer than the installed firmware ([#23475])
+
+What's new in 2.0
+-----------------
+
+- Newly fully playable games
+  - NFL Street 3: no longer hangs at the first autosave screen ([#22339])
+  - Speedball 2 Evolution, plus the LocoRoco Midnight Carnival guide videos and other users of sceMp4 (needs an installed firmware, see below) ([#22252], [#22309])
+  - Go!Edit: no more black screen after the title, and it can record video ([#22385])
+  - God Eater 2 (v1.4): no longer crashes when a mission finishes loading ([#22254])
+  - TOEIC Test Portable: no more white screen after the menu, and no more missing text ([#22377], [#22388])
+  - Resistance: Retribution: no longer crashes after the angel boss in Bonn, so the game can be completed ([#22581])
+  - Race Driver 2006: no more crashes and hangs before races in career and simulation modes ([#22327])
+  - Machi: Unmei no Kousaten: no more unavoidable freeze on the third day ([#22309])
+  - Tales of the World: Radiant Mythology 2: no more infinite loading when exiting to the map ([#22427])
+  - Fushigi no Dungeon: Fuurai no Shiren 4 Plus (v3.10 update) now loads ([#22258])
+  - Killzone: Liberation: the Chapter 5 DLC now works, installed straight from the official download ([#22565], [#22585])
+  - The Chinese fan translations of Utawarerumono and Clannad now boot ([#22427], [#22432])
+  - Metal Gear Solid: Peace Walker: no more black screen after the long comic-style cutscene ([#22634])
+  - Fortix: no longer crashes at the title screen ([#23059])
+  - Frontier Gate Boost+: no longer crashes after loading a save ([#23053])
+  - Spider-Man 3: no longer crashes on some Android devices ([#23161]), and walls no longer turn red ([#23149])
+  - Amagoushi no Yakata and its sequels: clicking in investigation mode works at higher rendering resolutions ([#22610], [#22883])
+  - NHL 07: infrastructure mode no longer takes a minute to start, and no longer crashes on Android ([#23189])
+
+- PSP firmware support
+  - PSP firmware can now be installed from update files shipped on game discs, or from an updater EBOOT.PBP. This happens automatically on game launch if enabled ([#22124], [#22138], [#22278])
+  - With firmware installed, the XMB (PSP main menu) can be booted, on all firmware versions ([#22126], [#22281], [#22495])
+  - New Tools / PSP Firmware screen showing the installed firmware ([#22271])
+  - Game fonts are now taken from the firmware when available, and sceFont and a number of other libraries now run as the real firmware code, improving font rendering ([#22230], [#22282])
+  - Game updates in PKG format (like the ones for God Eater 2) can now be installed by simply opening them, no more need to patch ISOs ([#22258])
+  - PS1 games can be played through the firmware's own PS1 emulator (POPS), both as PSN EBOOTs and straight from disc images (cue/bin, CHD and others), running on a new emulation of the PSP's Media Engine ([#22690], [#22705], [#22707], [#22710], [#22747])
+  - In the XMB: UMD Video and UMD-PG discs play (also directly from the game list), UMD Music can be played from the XMB, and the Saved Data Utility, Camera, and music and video from the memory stick work ([#22714], [#22715], [#22740], [#22768], [#22903], [#23090], [#23126], [#23226]). The XMB can be launched from Recents and from an Android home screen shortcut ([#22774], [#23104])
+  - Redump-style ISOs with several partitions load, including UMD Video discs, by Deterous ([#23234])
+  - The ARK-5 custom firmware's XMB menus and ISO loader work, by LunaMoo and AndrewGDX ([#22787], [#23168], [#23169])
+  - With firmware installed, the HOME screen and UI sounds can come from the firmware, by LunaMoo ([#22789], [#22807]). The firmware's message dialog and on-screen keyboard can optionally be used too (experimental) ([#23046])
+  - Firmware installs are much faster ([#22665], [#22974]), and you get a warning if the installed firmware is for a different PSP model ([#22913])
+
+- Video and audio
+  - Video playback has been rebuilt: sceMpeg and sceMp4 now run the game's or firmware's own code on top of a new sceVideocodec implementation. This fixes video problems in many games, like Silent Hill Origins, Mega Man Powered Up, The Warriors, Valkyrie Profile, Taiko no Tatsujin and ATV Offroad Fury Pro ([#22286], [#22309], [#22299], [#22302], [#22306], [#22318])
+  - More video fixes: Need for Speed: Shift ([#21907]), Ridge Racer 1+2 ([#21793]), Idolmaster Shiny Festa chapter select ([#21924]), Ys I & II pacing ([#22359]), Buzz! Master Quiz ([#22509]), SSX On Tour ([#22515])
+  - sceAudio now models the real hardware buffering, fixing crackling in FMVs in Dirt 2 and F1 2009, and popping in several other games ([#22279], [#22498])
+  - MP3 streaming has been reworked, fixing Beats custom soundtracks ([#22245]), and Crazy Taxi: Fare Wars custom music now works ([#22248])
+  - Fixed the music in LocoRoco 2's MuiMui house ([#22391]), reverb tuning ([#22270]), Atrac3 and audio codec fixes ([#22371], [#22348], [#23015], [#23135])
+  - New, less annoying PPSSPP UI sounds ([#23174]). Fixes for crackling with the smooth audio mixer ([#23167], [#23247], [#23253])
+  - Games whose game list preview has its sound inside ICON1.PMF now play it, in sync with the video ([#23111])
+  - "Force real clock sync" has been reworked and renamed "Low-latency CPU timing". It no longer spins a CPU core, and lowers audio and network latency ([#22838], [#23026])
+
+- Multiplayer (ad hoc and infrastructure)
+  - Ad hoc emulation has been reworked against new tests on pairs of real PSPs. Matching, discovery, game mode and timing now behave like the hardware, fixing NBA 2K13, Shaun White Snowboarding, Bomberman, Pangya: Fantasy Golf, Lumines, Kurohyou 2 and others ([#22835], [#22843], [#22844], [#22845], [#22846], [#22847], [#22848], [#22851], [#22891], [#22894], [#22994], [#23187], [#23195], [#23206])
+  - New UDP (ENet) mode for the relay, for players with TCP connection problems, by Kethen ([#22549]). The built-in ad hoc server now includes a relay server ([#22831]), and the relay has lower latency ([#22864], [#22897]). New server: SWAENET ([#22755])
+  - Infrastructure networking (sockets, DNS, access points) now behaves like the PSP's network stack ([#22823], [#22825], [#22826], [#22827], [#22828], [#22829], [#22892]). Recruiting by access point scan works in Metal Gear Solid: Portable Ops and Peace Walker ([#22961])
+
+- CPU and kernel emulation
+  - VFPU dot products and special functions (sin, cos, exp etc) are now bit-exact with the PSP, on all CPU backends. Reverse engineering work started by fp64 ([#21798], [#21815], [#22343], [#22345], [#22568]), and the exact dot products have been made fast on ARM64 and x86-64 ([#23163], [#23165], [#23192], [#23194], [#23196])
+  - Fixed the vrnds instruction, which fixes smoke and explosions in Resistance: Retribution and the Syphon Filter games ([#22571])
+  - All JITs are now IR-based. The old x86-64, ARM64 and ARM32 JITs have been removed ([#22563], [#22564]), and the IR JITs and interpreter have been optimized a lot ([#22357], [#22351], [#22579], [#22587]). The JIT also compiles faster, reducing stutter on slower devices ([#23035], [#23049])
+  - Loading and unloading modules is much faster, which speeds up loading in many games ([#23036])
+  - A new fuzzer checks that all the CPU backends behave identically, which found and fixed many subtle bugs ([#22551], [#22554], [#22555], [#22557], [#22558])
+  - JIT bookkeeping no longer overwrites game code in PSP memory. This fixes games that read or check their own code, and the savestate crash in Harry Potter and the Goblet of Fire ([#22494])
+  - Thread scheduling, wait timeouts, interrupts and callbacks now match the PSP's timing much more closely, backed by new hardware tests ([#22377], [#22378], [#22383], [#22395], [#22263])
+  - Savedata and other utility dialogs: lifecycle fixes, and file I/O moved off the main thread for smoother saving ([#22339], [#22349]). Correct behavior with the memory stick removed ([#22508])
+  - Module loading fixes ([#22111], [#22254], [#22427], [#22507])
+
+- Graphics
+  - The vertex transform, viewport and culling pipeline has been reworked to work like the PSP. This fixes problems in many games, such as Shadow of Destiny, Frontier Gate Boost+, Sengoku Cannon, Pursuit Force, Flatout: Head On, Crisis Core, NBA 2K13, N.O.V.A., Final Fantasy Type-0 and Hokuto no Ken: Raoh Gaiden ([#21715], [#21752])
+  - Specular lighting is now correct, fixing Ridge Racer and others ([#22399]), and lighting on splines (Namco Museum Battle Collection) ([#22400])
+  - Improved blending accuracy ([#22465]), framebuffer fixes in Silent Hill Origins and Warriors Orochi 2 ([#22466]), CLUT framebuffer fixes (Fate/Extra shadows) ([#22482])
+  - The Tantalus games (Cars Race-O-Rama, MX vs ATV, SpongeBob) no longer get dark, and render properly at higher resolutions ([#22475], [#22483])
+  - Display list calls now nest like on hardware, fixing colorless hit effects in Soul Calibur ([#22552])
+  - Fixed player portraits in Everybody's Golf and Hot Shots Tennis ([#22501]), lock-on in Coded Arms: Contagion ([#22520], [#22523]), custom portraits in The Sims 2 ([#22341]), map preview in Worms: Battle Islands ([#22403]), text in Umineko Portable ([#22347])
+  - More fixes: GTA sprite edges ([#21788], [#21804]), Ridge Racer lens flares ([#21825]), Metal Slug and Tokiden ([#21832]), Metal Gear Solid: Portable Ops ([#21831]), texture hash collisions ([#22388])
+  - Draws that need special clipping now stay on hardware transform, which fixes depth fighting and saves CPU ([#22619], [#22936])
+  - The flashlight in Silent Hill: Origins and Shattered Memories now works on the hardware renderers ([#23105], [#23137], [#23139], [#23156])
+  - SOCOM: Fireteam Bravo 3 no longer gets very dark in mission 4, and its sky is smooth ([#23102], [#23145]). The lens flare in Split/Second no longer shows through buildings ([#23119])
+  - MSAA no longer changes how blur and glow effects look ([#22638]). New "Limit framerate to 30 fps" setting, for games that misbehave at 60 ([#23012], [#23160])
+  - Workarounds for GPU driver bugs on Adreno, Mali and PowerVR ([#22912], [#22919], [#23047], [#23146], [#23150], [#23152], [#23280])
+  - Fixed stuck bloom in Kenka Banchou Bros ([#23177]), and lines along the terrain seams in MX vs ATV Reflex ([#23220]). Silent Hill: Origins save icons are no longer noise ([#23259])
+  - Jackass: The Game is much faster on Vulkan ([#22547])
+  - Less CPU spent on texture hashing ([#21808], [#22338]), and software depth rasterization (for lens flares in Wipeout, Syphon Filter etc) moved to a worker thread ([#22602])
+  - The software renderer is now almost bit-exact with the PSP's GPU ([#22414], [#22435]), and is also much faster, close to twice as fast in heavy games on ARM ([#22433], [#22464], [#22486])
+  - Hardware tessellation and hardware skinning have been removed, the CPU paths are now fast enough ([#21844], [#21921], [#22456]). The "Hardware transform" setting moved to Developer tools ([#22599])
+
+- Other game fixes
+  - MediEvil Resurrection: the dragon armour's fire breath works at 60fps ([#22617])
+  - GTA: Vice City Stories: the hovercraft no longer gets stuck in "White Lies" ([#22618])
+  - God of War: Ghost of Sparta: fixed endless fight in the Vortex ([#22524])
+  - Crazy Taxi: Fare Wars (EU) no longer hangs ([#22327])
+  - Syphon Filter: Logan's Shadow no longer crashes from explosion smoke at 60fps, and cutscenes and ladders in it and Dark Mirror work right at 60fps ([#22717], [#22754], [#23279])
+  - Bejeweled 2 no longer randomly crashes after loading ([#22603]), Zuma aims properly with an analog stick ([#22731])
+  - Activision Hits Remixed: the menus no longer run far too fast ([#22711]). MotoGP no longer complains about memory stick space ([#22979])
+  - MX vs. ATV Untamed no longer crashes at boot without an installed firmware ([#22902]). Buzz! Quiz World question videos show ([#23071])
+
+- User interface
+  - A visual refresh with rounded corners and better layouts on large screens ([#22751], [#22760]). The settings have been reorganized into sub-pages, with much better search ([#22771], [#22779], [#22792])
+  - New XMB-style list view in the game browser, now the default ([#22559], [#22968]). Icon size can be zoomed with Ctrl+wheel ([#22956]). Search also matches file names ([#22372])
+  - Games can be compressed to CSO, or extracted to ISO, from the game screen, by LunaMoo ([#22616])
+  - Save states are now saved and loaded on a background thread, so no more stutter ([#22667], [#22668]), and they can be given custom names ([#22290]). Loading a state can optionally ask for confirmation ([#21755])
+  - Saves can be exported as zip files ([#23040])
+  - Overlay (bezel) images can be drawn around the game, by LunaMoo ([#22718])
+  - Gyro-stabilized tilt control, which can also drive the right analog stick ([#22706], [#22708]). The analog stick gesture can drive either stick ([#23103])
+  - Download a cheat database with a single button ([#21682]), support for PSPAR (_M) cheat codes ([#22590])
+  - Much better keyboard and controller navigation ([#22538]), with Tab/Shift+Tab support ([#22151])
+  - The right analog stick is now mapped by default ([#21774], [#22220]). Advanced deadzone controls for analog sticks ([#21688]). Combo mappings no longer also trigger the single-button mappings they contain ([#22233])
+  - Texture replacement now supports indexed (palettized) and luma-only textures, by LunaMoo ([#22574])
+  - Notifications are hidden from screenshots ([#22503]), new bindable key for creating frame dumps ([#22469])
+  - New languages: Khmer ([#21753]) and Norwegian Nynorsk ([#21839]), plus many translation updates, and most missing strings have been filled in ([#22809])
+
+- Platform support
+  - Windows
+    - Vulkan now defaults to borderless fullscreen, which makes Auto HDR work. Exclusive fullscreen is still available ([#21616])
+    - Fixes for surround-sound devices in WASAPI ([#21714], [#22023]), microphone capture through WASAPI ([#22491]), color emoji ([#21638])
+    - The file browser can browse network shares ([#22749], [#22753])
+  - Android
+    - Audio now uses Oboe (AAudio), and follows output device changes ([#22485]). "Mix audio with other apps" is now implemented ([#21754]). TVs use OpenSL ES, fixing silent Bluetooth audio ([#22766]), and audio latency is lower ([#22889], [#23024])
+    - Support for Android 17 ([#21836], [#22614]), many activity lifecycle fixes ([#22451], [#22454], [#22460], [#22487]), fixed RetroAchievements login input ([#22511])
+    - TV mode: with a second display connected, the game plays there and the controls stay on the phone. Also on iOS through AirPlay ([#22728], [#22735], [#22738])
+    - Custom Vulkan drivers can be used on Mali too, and new Turnip driver options ([#22810], [#22869])
+    - Many crash and ANR fixes from Google Play reports ([#22654], [#22782], [#22817], [#22839])
+  - Linux
+    - Moved to SDL3 ([#21838]), Wayland is preferred when available ([#22238]), HTTPS support ([#22193]), microphone support ([#22459], [#22611]). Can be built for Wayland-only systems without X11, by hsyysy ([#23198])
+    - Mixed-direction text (Arabic, Hebrew) is now rendered correctly ([#22608]). Games can be launched by dropping them on the window ([#22532])
+    - The Qt frontend has been removed ([#22053])
+    - The AppImage now includes PPSSPPHeadless ([#22733], [#22975]). HTTPS support on FreeBSD ([#22595])
+  - iOS and Mac
+    - New native Metal rendering backend ([#22659]). iOS now uses Metal only, and OpenGL and MoltenVK have been removed there ([#22034], [#22502], [#22980]). The minimum versions are now iOS 15 and macOS 12 ([#22452])
+    - Microphone support on iOS ([#22490]), option to hide the status bar ([#22037]), Mac menu bar fixes ([#22346]), shortcuts use Cmd instead of Ctrl ([#22630])
+  - VR
+    - VR on Quest now runs on Vulkan, with both eyes drawn in a single pass. OpenGL VR has been removed ([#22934], [#23054]). VR settings are available in the pause menu ([#23260])
+  - LoongArch64 and RISC-V: now built and tested on CI, with JIT updates ([#22314], [#22586], [#21730])
+  - libretro: assorted fixes, including Vulkan fast-forward crashes ([#22160], [#22544], [#22605], [#21883]). Stereoscopic and VR support, by cscd98 ([#22761], [#23045]). The Switch core is now built from this tree instead of a 2022 fork ([#22153]), and there's a new Switch 2 core, by WizzardSK ([#23262])
+  - Nintendo Switch: the standalone (non-libretro) build is back ([#23264], [#23268])
+
+- Debugger
+  - The WebSocket debugger is now documented, thread-safe and has many new features ([#21984], [#22051], [#22093])
+  - Support for ELF line numbers and demangled C++ symbols ([#22113], [#22144], [#22163], [#22168]), many ImDebugger improvements ([#22048], [#22050], [#22112], [#22604])
+
+- Other
+  - A large number of security and robustness fixes, many found by code review and fuzzing ([#22008], [#22012], [#22014], [#22476], [#22939], [#22940], [#22944], [#22945], [#22946], [#22947])
+  - Game crashes can be reported to the report server from the crash screen ([#23044])
+  - RetroAchievements fixes ([#22398], [#22244]), and Rich Presence is shown in Discord, by MackdannyTwitch ([#23157])
+  - FFmpeg is now built from source as part of PPSSPP, which makes the binary about 2MB smaller ([#22785])
+  - Homebrew can use extra RAM without asking for it when emulating a PSP Slim ([#22387])
+
 What's new in 1.20.4
 --------------------
-1.20.4 is an unusually big followup release, but given the new multiplayer developments, we need something to cover the longer gap to 1.21.
-During this cycle, I've mostly focused on UX improvements.
+1.20.4 is an unusually big followup release, but given the new multiplayer developments, we need something to cover the longer gap to the future 1.21 (now 2.0). During this cycle, I've mostly focused on UX improvements.
 
 - Ad-hoc
   - Support for "data.json" live status from adhoc relay servers ([#21496], [#21526])
@@ -178,233 +427,11 @@ What's new in 1.20
   - Add workaround for infamous God of War crash ([#21148])
   - Fix assorted minor UI bugs ([#21042], ...)
 
-What's new in 1.19.3
---------------------
-
-- Fixed crash on startup in Tony Hawk's Underground 2 ([#20573])
-- Fixed crash/hang when accessing the menu in FFII if readbacks were configured to copy-to-tex ([#20573])
-- Fix issue with detection of some types of saving, for the save reminders on exit ([#20623])
-- Fixed music and other audio in modded games (various football games, Crazy Taxi w/ original soundtrack, etc) ([#20566], [#20571])
-- Fix exiting not functioning correctly on Windows in some circumstances ([#20607])
-- Minor UI and key binding fixes ([#20604])
-- Fix crash/blackscreen when switching from skip buffer effects to auto-frameskip rendering ([#20605])
-- Fix bug in Mac/Linux builds where the mouse got hidden and stuck if you enabled mouse input mapping ([#20612])
-- Fix black screen on save/load in the Football Manager Handheld games ([#20616])
-- Translation improvements
-
-What's new in 1.19.2
---------------------
-
-- In-game save/load not properly detected for saving reminder ([#20500])
-- Install savedata from ZIP was partially broken ([#20498])
-- Fixed module loader bug affecting a few games ([#20513])
-- Fixed some hangs in the Windows debugger ([#20510])
-- Fix performance problem in texture replacement ([#20520])
-- Assorted fixes ([#20518], [#20514], [#20502], [#20515])
-
-What's new in 1.19.1
---------------------
-
-- Fix selecting background image on Android ([#20477])
-- Fix RetroAchievements regression for multi-executable games ([#20469])
-- Possible fix for Mac audio device selection issue ([#20482])
-- Add workaround for Dragon's Lair not working with LLE scePsmf ([#20468])
-- Prevent trying to load obviously-corrupt CSO/CHD files ([#20466])
-- Fix regression for homebrew apps that request extra memory ([#20457])
-- Fix grid drawing in the various Robot Taisen games ([#20456])
-- Fix crash in UI when viewing a directory with multiple NPDRM ISOs ([#20453])
-
-What's new in 1.19
-------------------
-
-- Audio
-	- Brand new sceAtrac implementation, fixing Flatout and multiple other long-standing issues! ([#20098], [#20136], [#20138], [#20162])
-	- More correctly implemented sceAtrac-through-sceSas functionality, fixing voice in Sol Trigger and multiple minis ([#20156])
-	- Better support for using sceAudiocodec directly, fixing music in some homebrew apps ([#20199], [#20246], [#20253], [#20209])
-	- Volume control improvement ([#19969], [#19971])
-
-- Rendering fixes and performance
-    - Important: This will be the last major version with D3D9 support. D3D11 will of course continue to be supported, along with Vulkan and OpenGL.
-	- Fix smoke effects in Jak'n'Daxter by re-using the fix from Ratchet & Clank ([#20032])
-    - Software depth buffer rendering added to fix lens flares in multiple games efficiently (Midnight Club LA, Wipeout, Syphon Filter etc) ([#19748], [#19764], [#20231], [#19955], etc)
-	- Multiple rendering-related crash fixes ([#20270], [#20346], [#20344])
-	- Texture replacement load speed corrected and can now be controlled ([#20286]), regression fix for zipped packs ([#19860])
-	- Additional assorted compatibility and other fixes ([#20376], [#20070], [#19685])
-	- Persona 1/2 readback fixes ([#20067], [#20068])
-	- Other correctness fixes ([#20233], [#20255], [#19686])
-
-- General emulation
-	- Allow disabling HLE on a per-module basis (if games ship the module so we can load it). Enabled for sceCcc ([#20218]), and more importantly scePsmf ([#20208]), fixing multiple issues.
-	- Additional module loading improvements ([#20114])
-	- More precise sleep function on Windows ([#20054])
-	- More replacement texture improvements, allow replacing game icons ([#19975], [#19978])
-	- Disable certain features like fast-forward when networking is on, to avoid de-syncs ([#20311])
-	- Fixes mono Atrac3 as video soundtrack ([#19800])
-	- Improvements to RISC-V support ([#20352])
-
-- Control and input
-	- Touch gliding support added ([#19983])
-	- Allow simultaneous DInput and XInput input ([#20347])
-
-- New "Dear ImGui"-based PSP debugger: ImDebugger
-	- Allows very rapid development of debugging features as-needed, and also implements a pretty good Ge debugger for stepping through draws.
-	- Unlike the old Win32 debugger (but similar to the unmaintained web debugger), works on all platforms (though cumbersome on touchscreens)
-	- Major commits (though there are many more): ([#20242], [#20240], [#20294])
-
-- Multiplayer
-	- Added Infrastructure multiplayer support, with automatic DNS configuration ([#19865], [#19869], [#20221], [#20220], [#19875])
-	    - Note: Only games that people have made "revival servers" for will work. See [here](https://www.ppsspp.org/docs/multiplayer/infrastructure-servers/).
-	- Implement more of sceNet (prerequisite for the former feature).
-	- Socket re-mapping implemented ([#19827])
-	- Assorted bugfixes, thanks ANR2ME ([#20247], [#20245], [#19843], [#19849], [#19836])
-
-- UI
-	- Loading spinner now actually spins properly, the app no longer appears to hang ([#20341])
-	- Minor features: Asks for confirmation on exit in most scenarios ([#19996], [#20023]), DPI scaling ([#20013]), can pause without menu ([#19883])
-	- As usual a lot of tweaks, perf fixes, and fixes for hangs and crashes ([#20343], [#20332], [#20305], [#20303], [#20299], [#20163], [#20152], [#20143], [#20079], [#20137], [#20374])
-	- Two new color themes ([#20334], [#20335]), related themability fixes ([#19984], [#19995], [#20308])
-	- Improvements and bug fixes in the savedata manager ([#19771], [#20170])
-	- Add "Move to trash" deletion functionality to multiple platforms ([#20230], [#20261])
-	- Add ability to take "raw" screenshots of gameplay ([#20029])
-	- More files can be loaded directly from ZIP ([#20243])
-	- Developer Settings are now tabbed for easier access ([#20228])
-	- Switch to the full libpng API so we can disable gamma correction, like the real PSP ([#20033])
-	- Support displaying the battery percentage on more platforms ([#19973], [#19967])
-	- Allow picking a background image on iOS ([#20370])
-
-- Platform compatibility
-	- Exclude older Macs from using Vulkan (too many black screens, hangs) ([#20236])
-	- Use portable-file-dialogs to provide file-open dialogs on Linux ([#20175])
-	- "Cache full ISO in RAM" is now correctly hidden where it doesn't work ([#20165])
-	- Now rendering at proper resolution on newer Macs ([#20011])
-	- Mouse input improved on Android, including separate button mapping ([#19915])
-	- Use the correct font again on Mac/iOS ([#19874])
-	- Multiple file access optimizations made to make the most out of the flawed foundation called Android Scoped Storage ([#19668])
-
 What's new in earlier versions
 ------------------------------
 See [history.md](history.md).
 
 [comment]: # (LINK_LIST_BEGIN_HERE)
-[#20098]: https://github.com/hrydgard/ppsspp/issues/20098 "New implementation of sceAtrac (the Atrac3+ module)"
-[#20136]: https://github.com/hrydgard/ppsspp/issues/20136 "New sceAtrac impl: Fix low level decoding"
-[#20138]: https://github.com/hrydgard/ppsspp/issues/20138 "Use the new sceAtrac implementation"
-[#20162]: https://github.com/hrydgard/ppsspp/issues/20162 "at3_standalone: Make all allocations aligned."
-[#20156]: https://github.com/hrydgard/ppsspp/issues/20156 "Reimplement Atrac-through-SAS"
-[#20199]: https://github.com/hrydgard/ppsspp/issues/20199 "Partially implement sceAudiocodec"
-[#20246]: https://github.com/hrydgard/ppsspp/issues/20246 "sceAudiocodec: Restore AAC support, add AT3 (non-plus) support"
-[#20253]: https://github.com/hrydgard/ppsspp/issues/20253 "Revert to using FFMPEG for MP3 playback"
-[#20209]: https://github.com/hrydgard/ppsspp/issues/20209 "More HLE cleanup, fix MP3 in sceAudiocodec"
-[#19969]: https://github.com/hrydgard/ppsspp/issues/19969 "Volume control UI changes, part 1"
-[#19971]: https://github.com/hrydgard/ppsspp/issues/19971 "Volume control UI changes, part 2"
-[#20032]: https://github.com/hrydgard/ppsspp/issues/20032 "Fix Jak & daxter smoke effects (same problems as Ratchet)"
-[#19748]: https://github.com/hrydgard/ppsspp/issues/19748 "Render a software depth buffer in parallel with HW rendering"
-[#19764]: https://github.com/hrydgard/ppsspp/issues/19764 "Enable depth raster in all backends"
-[#20231]: https://github.com/hrydgard/ppsspp/issues/20231 "Fix lens flare in L.A. Rush"
-[#19955]: https://github.com/hrydgard/ppsspp/issues/19955 "CrossSIMD: Add a simple unit test, fix a couple of operations in the no-simd path"
-[#20270]: https://github.com/hrydgard/ppsspp/issues/20270 "Avoid using shader blending in skip-buffer-effects mode"
-[#20346]: https://github.com/hrydgard/ppsspp/issues/20346 "Metal Gear Acid 2 oil spill crashfix"
-[#20344]: https://github.com/hrydgard/ppsspp/issues/20344 "Fix crash in texture saving, fix Mega Minis 2"
-[#20286]: https://github.com/hrydgard/ppsspp/issues/20286 "New setting: Texture replacement load speed"
-[#19860]: https://github.com/hrydgard/ppsspp/issues/19860 "Fix regression loading zipped texture packs"
-[#20376]: https://github.com/hrydgard/ppsspp/issues/20376 "Vulkan semaphore fix"
-[#20070]: https://github.com/hrydgard/ppsspp/issues/20070 "Software renderer: Fix regression with gouraud shaded lines"
-[#19685]: https://github.com/hrydgard/ppsspp/issues/19685 "Cull through-mode 2D draws against scissor rectangle"
-[#20067]: https://github.com/hrydgard/ppsspp/issues/20067 "Hook framebuffer readback function in Persona 1."
-[#20068]: https://github.com/hrydgard/ppsspp/issues/20068 "Hook framebuffer readback function in Persona 2"
-[#20233]: https://github.com/hrydgard/ppsspp/issues/20233 "Fix Star Ocean with MSAA enabled: don't use the blit optimization (Vulkan)"
-[#20255]: https://github.com/hrydgard/ppsspp/issues/20255 "Vulkan: Auto Max Quality: Avoid conflict between aniso filtering and nearest filtering"
-[#19686]: https://github.com/hrydgard/ppsspp/issues/19686 "Fix small accuracy issue in through-mode 2D culling"
-[#20218]: https://github.com/hrydgard/ppsspp/issues/20218 "Misc fixes and cleanup, use DisableHLE with \"sceCcc\""
-[#20208]: https://github.com/hrydgard/ppsspp/issues/20208 "Disable HLE of scePsmf and scePsmfPlayer"
-[#20114]: https://github.com/hrydgard/ppsspp/issues/20114 "Fix sceUtilityLoadModuleAv, allow browsing memory tags in the memory viewer"
-[#20054]: https://github.com/hrydgard/ppsspp/issues/20054 "Switch to sleep_precise for WaitUntil(), bump VMA and gradle versions"
-[#19975]: https://github.com/hrydgard/ppsspp/issues/19975 "Allow custom game icons if texture replacement is enabled"
-[#19978]: https://github.com/hrydgard/ppsspp/issues/19978 "ZipFileReader: Small performance optimization when reading"
-[#19800]: https://github.com/hrydgard/ppsspp/issues/19800 "Fix playback of mono Atrac3+ tracks in videos"
-[#20352]: https://github.com/hrydgard/ppsspp/issues/20352 "Fix RiscVEmitter::QuickFLI (#20351)"
-[#19983]: https://github.com/hrydgard/ppsspp/issues/19983 "Touch: Implement \"Touch gliding\" (keep all dragged/touched buttons pressed until touch release)"
-[#20347]: https://github.com/hrydgard/ppsspp/issues/20347 "DInput: Properly ignore XInput devices individually, instead of ignoring all if XInput is available"
-[#20242]: https://github.com/hrydgard/ppsspp/issues/20242 "ImDebugger: Add some audio investigation tools"
-[#20240]: https://github.com/hrydgard/ppsspp/issues/20240 "minor-breakpoint-improvements"
-[#20294]: https://github.com/hrydgard/ppsspp/issues/20294 "Misc ImDebugger improvements"
-[#19865]: https://github.com/hrydgard/ppsspp/issues/19865 "Infrastructure Auto DNS: Preconfigured per-game infrastructure DNS through JSON"
-[#19869]: https://github.com/hrydgard/ppsspp/issues/19869 "DNS autoconf: Fix games that do their own DNS queries"
-[#20221]: https://github.com/hrydgard/ppsspp/issues/20221 "More infrastructure networking fixes"
-[#20220]: https://github.com/hrydgard/ppsspp/issues/20220 "Infrastructure multiplayer fixes"
-[#19875]: https://github.com/hrydgard/ppsspp/issues/19875 "Online: Fix DNS server default, show revival team credits on pause screen"
-[#19827]: https://github.com/hrydgard/ppsspp/issues/19827 "sceNetInet socket remap"
-[#20247]: https://github.com/hrydgard/ppsspp/issues/20247 "[Adhoc] Fixed truncated adhoc group name issue."
-[#20245]: https://github.com/hrydgard/ppsspp/issues/20245 "[Adhoc] Partially fixes multiplayer regression on GTA games."
-[#19843]: https://github.com/hrydgard/ppsspp/issues/19843 "An attempt to fix Driver 76 multiplayer"
-[#19849]: https://github.com/hrydgard/ppsspp/issues/19849 "Fix bug in sceNetInetPoll, similar to the previous select bug"
-[#19836]: https://github.com/hrydgard/ppsspp/issues/19836 "An attempt to fix UNO single player."
-[#20341]: https://github.com/hrydgard/ppsspp/issues/20341 "More async GPU init"
-[#19996]: https://github.com/hrydgard/ppsspp/issues/19996 "Add confirmation on exit"
-[#20023]: https://github.com/hrydgard/ppsspp/issues/20023 "Add confirmation popup support on Exit App key, libretro buildfix"
-[#20013]: https://github.com/hrydgard/ppsspp/issues/20013 "UI DPI scale setting"
-[#19883]: https://github.com/hrydgard/ppsspp/issues/19883 "Add new mappable key to pause without the pause menu."
-[#20343]: https://github.com/hrydgard/ppsspp/issues/20343 "Avoid getting stuck in a loop when using auto-load-state and the state is bad"
-[#20332]: https://github.com/hrydgard/ppsspp/issues/20332 "Fix reset bug, frame advance bug, translation issues"
-[#20305]: https://github.com/hrydgard/ppsspp/issues/20305 "Fix exiting from framedump playback, some std::thread code cleanup"
-[#20303]: https://github.com/hrydgard/ppsspp/issues/20303 "Some UI fixes, crashfixes"
-[#20299]: https://github.com/hrydgard/ppsspp/issues/20299 "Don't call rc_client_do_frame when paused."
-[#20163]: https://github.com/hrydgard/ppsspp/issues/20163 "Switch the recent files manager to the \"command processor on thread\" pattern, to avoid blocking the main thread"
-[#20152]: https://github.com/hrydgard/ppsspp/issues/20152 "Settings: Load tabs on demand, instead of all at once"
-[#20143]: https://github.com/hrydgard/ppsspp/issues/20143 "Fix crash when saving screenshots on a thread"
-[#20079]: https://github.com/hrydgard/ppsspp/issues/20079 "Touch control layout editor: Resize the game image to fit the editing surface"
-[#20137]: https://github.com/hrydgard/ppsspp/issues/20137 "Screenshot performance improvement"
-[#20374]: https://github.com/hrydgard/ppsspp/issues/20374 "More crashfixes"
-[#20334]: https://github.com/hrydgard/ppsspp/issues/20334 "Add Alpine theme"
-[#20335]: https://github.com/hrydgard/ppsspp/issues/20335 "Add Strawberry theme"
-[#19984]: https://github.com/hrydgard/ppsspp/issues/19984 "Theme system fixes and additions"
-[#19995]: https://github.com/hrydgard/ppsspp/issues/19995 "More theming work"
-[#20308]: https://github.com/hrydgard/ppsspp/issues/20308 "Make slider colors themable"
-[#19771]: https://github.com/hrydgard/ppsspp/issues/19771 "UI fixes: Rework savedata manager a bit, default keyboard focus to Cancel in confirmation dialogs"
-[#20170]: https://github.com/hrydgard/ppsspp/issues/20170 "Fix bugs in savedata manager"
-[#20230]: https://github.com/hrydgard/ppsspp/issues/20230 "Move to trash instead of deleting important files like savedata (Windows only so far)"
-[#20261]: https://github.com/hrydgard/ppsspp/issues/20261 "Trash handling is too high level for FileUtil, move it up."
-[#20029]: https://github.com/hrydgard/ppsspp/issues/20029 "Add long-requested feature to take screenshots of the raw game image instead of the processed output."
-[#20243]: https://github.com/hrydgard/ppsspp/issues/20243 "Add a ZipFileLoader, which can let us load any single-file file type from a standard zip file"
-[#20033]: https://github.com/hrydgard/ppsspp/issues/20033 "Use libpng's full API so we can ignore gamma. Fixes Driver '76's icon."
-[#20228]: https://github.com/hrydgard/ppsspp/issues/20228 "Developer tools screen: Use tabs"
-[#19973]: https://github.com/hrydgard/ppsspp/issues/19973 "Add support for displaying the battery percentage on Windows."
-[#19967]: https://github.com/hrydgard/ppsspp/issues/19967 "Support battery percentage display on SDL"
-[#20370]: https://github.com/hrydgard/ppsspp/issues/20370 "iOS: Implement a background image picker"
-[#20236]: https://github.com/hrydgard/ppsspp/issues/20236 "Blacklist older Intel GPUs from using Vulkan on Mac"
-[#20175]: https://github.com/hrydgard/ppsspp/issues/20175 "Add Linux file dialog support through \"portable-file-dialogs\""
-[#20165]: https://github.com/hrydgard/ppsspp/issues/20165 "Reintroduce and fix feature checks for \"Cache full ISO in RAM\""
-[#20011]: https://github.com/hrydgard/ppsspp/issues/20011 "macOS SDL: Set the metal layer resolution properly, remove DPI hacks."
-[#19915]: https://github.com/hrydgard/ppsspp/issues/19915 "Android: Improve mouse input"
-[#19874]: https://github.com/hrydgard/ppsspp/issues/19874 "macOS/iOS: register font with CoreText"
-[#19668]: https://github.com/hrydgard/ppsspp/issues/19668 "File system perf part 1: Remove some unnecessary file access"
-[#20311]: https://github.com/hrydgard/ppsspp/issues/20311 "Automatically disable fast forward feature when doing multiplayer."
-[#20477]: https://github.com/hrydgard/ppsspp/issues/20477 "Fix background image selection on Android"
-[#20469]: https://github.com/hrydgard/ppsspp/issues/20469 "Fix RetroAchievements for multi-exe games, add some sanity checks"
-[#20482]: https://github.com/hrydgard/ppsspp/issues/20482 "SDL audio: Improve logging, don't auto-switch device during the first 3 seconds of execution"
-[#20468]: https://github.com/hrydgard/ppsspp/issues/20468 "Add workaround for scePsmf LLE not working with Dragon's Lair"
-[#20466]: https://github.com/hrydgard/ppsspp/issues/20466 "ISO loading: Check CSO and CHD files \"early\""
-[#20457]: https://github.com/hrydgard/ppsspp/issues/20457 "Fix homebrew apps that request large memory"
-[#20456]: https://github.com/hrydgard/ppsspp/issues/20456 "Fix grid drawing in Robot Taisen games."
-[#20453]: https://github.com/hrydgard/ppsspp/issues/20453 "libkirk concurrency fixes"
-[#20500]: https://github.com/hrydgard/ppsspp/issues/20500 "Correct save/load detection for the reminder."
-[#20498]: https://github.com/hrydgard/ppsspp/issues/20498 "Install savedata from zip seems to have regressed"
-[#20513]: https://github.com/hrydgard/ppsspp/issues/20513 "ELF loader: Revert bad export check"
-[#20510]: https://github.com/hrydgard/ppsspp/issues/20510 "Fix bug in Win32 debugger, misc fixes"
-[#20520]: https://github.com/hrydgard/ppsspp/issues/20520 "Replacement textures: Don't spend frame time waiting for a texture to be finished"
-[#20518]: https://github.com/hrydgard/ppsspp/issues/20518 "Disable the Cache full ISO in RAM feature on 32-bit builds"
-[#20514]: https://github.com/hrydgard/ppsspp/issues/20514 "Developer tools: Add UI to force-enable HLE of modules that we have disabled HLE of"
-[#20502]: https://github.com/hrydgard/ppsspp/issues/20502 "Switching from IR Interpreter to JIT in-game crashes"
-[#20515]: https://github.com/hrydgard/ppsspp/issues/20515 "Additional fixes for 1.19.2"
-[#20573]: https://github.com/hrydgard/ppsspp/issues/20573 "Fix crash on second logo in Tony Hawk's Underground 2"
-[#20566]: https://github.com/hrydgard/ppsspp/issues/20566 "Atrac code cleanup, logging and comment fixes"
-[#20571]: https://github.com/hrydgard/ppsspp/issues/20571 "More Atrac3 refactor"
-[#20607]: https://github.com/hrydgard/ppsspp/issues/20607 "Fix issue where PPSSPP wouldn't correctly quit if you closed it with the corner X button in-game"
-[#20604]: https://github.com/hrydgard/ppsspp/issues/20604 "Fix some small UI regressions"
-[#20605]: https://github.com/hrydgard/ppsspp/issues/20605 "Fix strange edge case when switching to auto-frameskip from non-buffered rendering"
-[#20612]: https://github.com/hrydgard/ppsspp/issues/20612 "SDL: Fix bug where the mouse got stuck in relative mode when mapping mouse inputs"
-[#20616]: https://github.com/hrydgard/ppsspp/issues/20616 "Football Manager Handheld series: Fix blackscreen"
-[#20623]: https://github.com/hrydgard/ppsspp/issues/20623 "Fix tracking for the savedata reminder for several invisible save types"
 [#21185]: https://github.com/hrydgard/ppsspp/issues/21185 "Move controls up a bit in portrait mode, render fix of main screen buttons when held"
 [#21044]: https://github.com/hrydgard/ppsspp/issues/21044 "Add convenient UI on the pause screen for changing/locking the screen orientation"
 [#21112]: https://github.com/hrydgard/ppsspp/issues/21112 "Rework listing of savestates - a single scan operation instead of lots of File::Exists and GetFileInfo calls."
@@ -548,3 +575,456 @@ See [history.md](history.md).
 [#21652]: https://github.com/hrydgard/ppsspp/issues/21652 "Critical bug in the remote debugger"
 [#21665]: https://github.com/hrydgard/ppsspp/issues/21665 "Raw screenshot cropping fix"
 [#21660]: https://github.com/hrydgard/ppsspp/issues/21660 "Remove the mfplat.dll hard dependency (now fully dynamic)."
+[#21616]: https://github.com/hrydgard/ppsspp/issues/21616 "Windows Vulkan: default to borderless fullscreen, add exclusive option"
+[#21638]: https://github.com/hrydgard/ppsspp/issues/21638 "Windows text drawing: Use the D2D code from the UWP port so we can have color emoji"
+[#21682]: https://github.com/hrydgard/ppsspp/issues/21682 "Add simple way to download cheat databases"
+[#21688]: https://github.com/hrydgard/ppsspp/issues/21688 "Add Steam Input-style advanced deadzone controls to analog calibration"
+[#21714]: https://github.com/hrydgard/ppsspp/issues/21714 "Wasapi improvements: Improve multi-channel mix, fix buffer allocation issue"
+[#21715]: https://github.com/hrydgard/ppsspp/issues/21715 "Viewport and culling total rework"
+[#21730]: https://github.com/hrydgard/ppsspp/issues/21730 "Add a CrossSIMD loongarch64 LSX implementation."
+[#21752]: https://github.com/hrydgard/ppsspp/issues/21752 "Clean out NaNs and INFs from PosFloat vertex coordinates"
+[#21753]: https://github.com/hrydgard/ppsspp/issues/21753 "Add Khmer language, contributed by Chhe Borin"
+[#21754]: https://github.com/hrydgard/ppsspp/issues/21754 "Implement the \"Mix audio with other apps\" setting on Android."
+[#21755]: https://github.com/hrydgard/ppsspp/issues/21755 "Add load state confirmation setting"
+[#21774]: https://github.com/hrydgard/ppsspp/issues/21774 "Add default mappings for the right stick to many of our default keymaps"
+[#21788]: https://github.com/hrydgard/ppsspp/issues/21788 "GTA sprite fix: Detect sprites, clip them slightly to avoid filtering artifacts"
+[#21793]: https://github.com/hrydgard/ppsspp/issues/21793 "Fix muti ringbuffer structures for mpeg By Gemini in Android Studio"
+[#21798]: https://github.com/hrydgard/ppsspp/issues/21798 "Implement (hopefully) accurate vdot instruction"
+[#21804]: https://github.com/hrydgard/ppsspp/issues/21804 "Fix SpriteBorderFix problem in GTA, disable anisotropic filtering for flat draws"
+[#21808]: https://github.com/hrydgard/ppsspp/issues/21808 "Texture cache: Smarter re-hashing of textures"
+[#21815]: https://github.com/hrydgard/ppsspp/issues/21815 "Implement (hopefully) bitwise-exact vmul/vdiv"
+[#21825]: https://github.com/hrydgard/ppsspp/issues/21825 "Fix the ugly line on Ridge Racer lens flares"
+[#21831]: https://github.com/hrydgard/ppsspp/issues/21831 "Apply compat settings for TOS: FVE and Metal Gear Solid: Portable Ops"
+[#21832]: https://github.com/hrydgard/ppsspp/issues/21832 "Another round of compat.ini tweaks"
+[#21836]: https://github.com/hrydgard/ppsspp/issues/21836 "Implement support for Android 17 behavior changes"
+[#21838]: https://github.com/hrydgard/ppsspp/issues/21838 "Port from SDL2 to SDL3"
+[#21839]: https://github.com/hrydgard/ppsspp/issues/21839 "Add Norwegian Nynorsk (nn_NO) translation"
+[#21844]: https://github.com/hrydgard/ppsspp/issues/21844 "Delete the \"Hardware tessellation\" feature."
+[#21883]: https://github.com/hrydgard/ppsspp/issues/21883 "libretro: fix audio buffer data race and >1024-frame sample pushes"
+[#21907]: https://github.com/hrydgard/ppsspp/issues/21907 "Rebase danzel's fix/mpeg-position, fix savestate issue"
+[#21921]: https://github.com/hrydgard/ppsspp/issues/21921 "Remove hardware skinning (second try)"
+[#21924]: https://github.com/hrydgard/ppsspp/issues/21924 "Fix MpegDemux by Gemini"
+[#21984]: https://github.com/hrydgard/ppsspp/issues/21984 "Document and improve the websocket debugger (AI code by Claude)"
+[#22008]: https://github.com/hrydgard/ppsspp/issues/22008 "Vulnerability fixes 1/3"
+[#22012]: https://github.com/hrydgard/ppsspp/issues/22012 "Vulnerability fixes (2/3)"
+[#22014]: https://github.com/hrydgard/ppsspp/issues/22014 "Vulnerability fixes (3/3)"
+[#22023]: https://github.com/hrydgard/ppsspp/issues/22023 "WASAPI (Windows audio): Fix a 5.1 bug, fix a bunch more smaller bugs"
+[#22034]: https://github.com/hrydgard/ppsspp/issues/22034 "Remove OpenGL support on iOS"
+[#22037]: https://github.com/hrydgard/ppsspp/issues/22037 "Add setting to hide/show the status bar on iOS"
+[#22048]: https://github.com/hrydgard/ppsspp/issues/22048 "ImDebugger: Lift it out of the EmuScreen"
+[#22050]: https://github.com/hrydgard/ppsspp/issues/22050 "ImDebugger menu update, bugfixes"
+[#22051]: https://github.com/hrydgard/ppsspp/issues/22051 "Refactor the websocket debug interface to be thread-safe, remove \"macro ops\" in disasm"
+[#22053]: https://github.com/hrydgard/ppsspp/issues/22053 "Delete all support for Qt"
+[#22093]: https://github.com/hrydgard/ppsspp/issues/22093 "More websocket debugger features, per-module symbol maps"
+[#22111]: https://github.com/hrydgard/ppsspp/issues/22111 "Honor a module's declared segment alignment when allocating it"
+[#22112]: https://github.com/hrydgard/ppsspp/issues/22112 "Debugger features: Assemble instruction popup in Im, add Run-to-here-next-frame, report breakpoint hits"
+[#22113]: https://github.com/hrydgard/ppsspp/issues/22113 "Add support for ELF line numbers in debugger"
+[#22124]: https://github.com/hrydgard/ppsspp/issues/22124 "PSAR file format support: Automatic unpacking of firmware updates"
+[#22126]: https://github.com/hrydgard/ppsspp/issues/22126 "Boot the VSH (XMB) through HLE"
+[#22138]: https://github.com/hrydgard/ppsspp/issues/22138 "Allow auto-installing firmware from EBOOT.PBP firmware updates"
+[#22144]: https://github.com/hrydgard/ppsspp/issues/22144 "Debugger: Demangle C++ symbol names when loading ELF symbols"
+[#22151]: https://github.com/hrydgard/ppsspp/issues/22151 "UI: Add tab navigation"
+[#22160]: https://github.com/hrydgard/ppsspp/issues/22160 "Handle libretro Vulkan sync index changes at runtime"
+[#22163]: https://github.com/hrydgard/ppsspp/issues/22163 "Symbol demangling: add CodeWarrior and SN Systems symbol demanglers"
+[#22168]: https://github.com/hrydgard/ppsspp/issues/22168 "More symbol demangling"
+[#22193]: https://github.com/hrydgard/ppsspp/issues/22193 "Enable HTTPS on Linux, through naett's libcurl backend"
+[#22220]: https://github.com/hrydgard/ppsspp/issues/22220 "Assorted easy fixes for 1.21"
+[#22230]: https://github.com/hrydgard/ppsspp/issues/22230 "Install sceFont fonts off the disc when we don't have them in the NAND folder"
+[#22233]: https://github.com/hrydgard/ppsspp/issues/22233 "Don't fire single-button mappings while a combo using them is held"
+[#22238]: https://github.com/hrydgard/ppsspp/issues/22238 "SDL: Prefer Wayland when we're in a Wayland session"
+[#22244]: https://github.com/hrydgard/ppsspp/issues/22244 "Don't load RAIntegration from an install we can't write to"
+[#22245]: https://github.com/hrydgard/ppsspp/issues/22245 "sceMp3: Stream buffering fixes"
+[#22248]: https://github.com/hrydgard/ppsspp/issues/22248 "sceIo: generate and resolve FAT 8.3 short names"
+[#22252]: https://github.com/hrydgard/ppsspp/issues/22252 "Run the real libmp4.prx/mp4msv.prx instead of our sceMp4 HLE, optionally. Fixes Speedball"
+[#22254]: https://github.com/hrydgard/ppsspp/issues/22254 "Fix type-B relocations losing the shared lo16 between two HI16s"
+[#22258]: https://github.com/hrydgard/ppsspp/issues/22258 "PKG install support"
+[#22263]: https://github.com/hrydgard/ppsspp/issues/22263 "Hardware verified HLE fixes"
+[#22270]: https://github.com/hrydgard/ppsspp/issues/22270 "Reverb effect tuning"
+[#22271]: https://github.com/hrydgard/ppsspp/issues/22271 "Add a Tools/PSP Firmware screen, improve compat with older firmwares"
+[#22278]: https://github.com/hrydgard/ppsspp/issues/22278 "Auto-install PSP firmware from game updaters on game launch"
+[#22279]: https://github.com/hrydgard/ppsspp/issues/22279 "sceAudio: model the real buffering, so contending threads get told BUSY"
+[#22281]: https://github.com/hrydgard/ppsspp/issues/22281 "Boot to XMB on all (probably) firmware versions"
+[#22282]: https://github.com/hrydgard/ppsspp/issues/22282 "Run sceFont, sceDeflt, and a bunch more libraries directly without HLE"
+[#22286]: https://github.com/hrydgard/ppsspp/issues/22286 "Implement sceVideocodec, run sceMpeg as LLE on top (controlled by DisableHLE)"
+[#22290]: https://github.com/hrydgard/ppsspp/issues/22290 "Custom names for save states"
+[#22299]: https://github.com/hrydgard/ppsspp/issues/22299 "More fixes for real sceMpeg on top of sceVideocodec (DisableHLE)"
+[#22302]: https://github.com/hrydgard/ppsspp/issues/22302 "Even more fixes for real sceMpeg"
+[#22306]: https://github.com/hrydgard/ppsspp/issues/22306 "Various fixes to sceMpeg LLE and sceMp3 LLE"
+[#22309]: https://github.com/hrydgard/ppsspp/issues/22309 "New default: sceMpeg and sceMp4 now run as LLE (DisableHLE)"
+[#22314]: https://github.com/hrydgard/ppsspp/issues/22314 "Loongarch64 and RiscV: Try to make these viable by adding cross builds"
+[#22318]: https://github.com/hrydgard/ppsspp/issues/22318 "More sceMpeg fixes"
+[#22327]: https://github.com/hrydgard/ppsspp/issues/22327 "Claude code review: Rework sceGe"
+[#22338]: https://github.com/hrydgard/ppsspp/issues/22338 "Video texture tracking and avoiding hashing"
+[#22339]: https://github.com/hrydgard/ppsspp/issues/22339 "sceUtility lifecycle fixes, GameSharing placeholder, headless fixes"
+[#22341]: https://github.com/hrydgard/ppsspp/issues/22341 "Add ForceEnableGPUReadback compat By Gemini"
+[#22343]: https://github.com/hrydgard/ppsspp/issues/22343 "VFPU: Replace fp64's correction tables with accurate implementation of special functions"
+[#22345]: https://github.com/hrydgard/ppsspp/issues/22345 "Use the new VFPU special-function implementations globally"
+[#22346]: https://github.com/hrydgard/ppsspp/issues/22346 "MacOSX: Menubar fixes, compile warning fix"
+[#22347]: https://github.com/hrydgard/ppsspp/issues/22347 "Fix stale glyphs in swizzled CLUT4 atlases"
+[#22348]: https://github.com/hrydgard/ppsspp/issues/22348 "Atrac: Write decoded samples when sceAtracDecodeData returns, not when called"
+[#22349]: https://github.com/hrydgard/ppsspp/issues/22349 "sceUtility: Move all save/load file I/O to be off the main thread, assorted fixes"
+[#22351]: https://github.com/hrydgard/ppsspp/issues/22351 "JIT function-call optimizations"
+[#22357]: https://github.com/hrydgard/ppsspp/issues/22357 "IR interpreter optimizations"
+[#22359]: https://github.com/hrydgard/ppsspp/issues/22359 "Video pacing investigation: Fix Ys I&II pacing by adding a cost model for video blits"
+[#22371]: https://github.com/hrydgard/ppsspp/issues/22371 "sceAudiocodec and sceVideocodec timing and Atrac3+ fixes"
+[#22372]: https://github.com/hrydgard/ppsspp/issues/22372 "Game browser search: also match the filename, minus extension"
+[#22377]: https://github.com/hrydgard/ppsspp/issues/22377 "PSP kernel: Callback fixes"
+[#22378]: https://github.com/hrydgard/ppsspp/issues/22378 "Claude hardware testing: Interrupt waits"
+[#22383]: https://github.com/hrydgard/ppsspp/issues/22383 "Fixes after hardware scheduling tests by Claude"
+[#22385]: https://github.com/hrydgard/ppsspp/issues/22385 "Fix Go!Edit camera hang, and some other related issues"
+[#22387]: https://github.com/hrydgard/ppsspp/issues/22387 "Expose extra ram to homebrew apps if Slim model is emulated"
+[#22388]: https://github.com/hrydgard/ppsspp/issues/22388 "Update xxhash to v0.8.4, use XXH3 for texture hashing"
+[#22391]: https://github.com/hrydgard/ppsspp/issues/22391 "Atrac3: Correct the decoder setup for mono streams (fixes LocoRoco 2 MuiMui house music)"
+[#22395]: https://github.com/hrydgard/ppsspp/issues/22395 "Claude hardware testing: Thread timing improvements"
+[#22398]: https://github.com/hrydgard/ppsspp/issues/22398 "Claude code review: RetroAchievements"
+[#22399]: https://github.com/hrydgard/ppsspp/issues/22399 "Correct the specular lighting math: Fix view vector, use Mitchell approximation"
+[#22400]: https://github.com/hrydgard/ppsspp/issues/22400 "Spline lighting fixes"
+[#22403]: https://github.com/hrydgard/ppsspp/issues/22403 "Add Worms to compat by Gemini"
+[#22414]: https://github.com/hrydgard/ppsspp/issues/22414 "SoftGPU: Make it mostly bit exact vs PSP hardware"
+[#22427]: https://github.com/hrydgard/ppsspp/issues/22427 "Module start/stop threads: 0x1000 default stack for kernel modules"
+[#22432]: https://github.com/hrydgard/ppsspp/issues/22432 "Add some kernel NIDs and sceReg write overlay by Zcode"
+[#22433]: https://github.com/hrydgard/ppsspp/issues/22433 "SoftGPU: Improve threading"
+[#22435]: https://github.com/hrydgard/ppsspp/issues/22435 "SoftGPU: Implement depth swizzle (address translation), also for CPU access"
+[#22451]: https://github.com/hrydgard/ppsspp/issues/22451 "Android: Replace JavaGL init with EGL"
+[#22452]: https://github.com/hrydgard/ppsspp/issues/22452 "OpenGL and Vulkan rendering fixes on MacOS, upgrade MoltenVK, raise iOS/Mac min versions"
+[#22454]: https://github.com/hrydgard/ppsspp/issues/22454 "More Android activity lifecycle fixes"
+[#22456]: https://github.com/hrydgard/ppsspp/issues/22456 "SIMD-optimize splines and beziers"
+[#22459]: https://github.com/hrydgard/ppsspp/issues/22459 "SDL: Add microphone capture and device selection"
+[#22460]: https://github.com/hrydgard/ppsspp/issues/22460 "Android: Handle more activity config changes manually"
+[#22464]: https://github.com/hrydgard/ppsspp/issues/22464 "SoftGPU: Render in 4x1 spans instead of 2x2 quads, like the PSP. Optimize span functions with templating"
+[#22465]: https://github.com/hrydgard/ppsspp/issues/22465 "HW backends: Improve accuracy of blending"
+[#22466]: https://github.com/hrydgard/ppsspp/issues/22466 "HW backends: Various framebuffer fixes"
+[#22469]: https://github.com/hrydgard/ppsspp/issues/22469 "Add bindable key to create frame dumps, allow headless to save high-res screenshots"
+[#22475]: https://github.com/hrydgard/ppsspp/issues/22475 "Tantalus games: Fix brightness, fix vertical stripes"
+[#22476]: https://github.com/hrydgard/ppsspp/issues/22476 "Two security fixes by acts-1631, and more found by Claude"
+[#22482]: https://github.com/hrydgard/ppsspp/issues/22482 "HW backends: A number of fixes to CLUT framebuffer texturing"
+[#22483]: https://github.com/hrydgard/ppsspp/issues/22483 "Further improve the Tantalus games"
+[#22485]: https://github.com/hrydgard/ppsspp/issues/22485 "Android: Replace OpenSL ES audio with Oboe"
+[#22486]: https://github.com/hrydgard/ppsspp/issues/22486 "SoftGPU: Do an optimization pass on x86-64 too"
+[#22487]: https://github.com/hrydgard/ppsspp/issues/22487 "Android lifecycle fixes, file sharing support (unused)"
+[#22490]: https://github.com/hrydgard/ppsspp/issues/22490 "Add iOS microphone support"
+[#22491]: https://github.com/hrydgard/ppsspp/issues/22491 "Windows: Capture the microphone through WASAPI instead of Media Foundation"
+[#22494]: https://github.com/hrydgard/ppsspp/issues/22494 "JIT shadow block map: Keep JIT block entries and replacement hooks out of PSP memory"
+[#22495]: https://github.com/hrydgard/ppsspp/issues/22495 "VSH: Launch unsigned homebrew from the XMB, on every firmware version"
+[#22498]: https://github.com/hrydgard/ppsspp/issues/22498 "sceAudio rescheduling fix"
+[#22501]: https://github.com/hrydgard/ppsspp/issues/22501 "Everybody's Golf/Tennis: Fix player portraits"
+[#22502]: https://github.com/hrydgard/ppsspp/issues/22502 "iOS: Remove last remains of OpenGL support, unify sideload and App Store builds"
+[#22503]: https://github.com/hrydgard/ppsspp/issues/22503 "Hide all notifications except achievements on screenshots, add Debugger menu item on Mac"
+[#22507]: https://github.com/hrydgard/ppsspp/issues/22507 "sceKernelLoadModule: Put the module in memory when the wait ends (fixes SOCOM FTB2 EU)"
+[#22508]: https://github.com/hrydgard/ppsspp/issues/22508 "Savedata, sceIo: Behave like hardware with the memory stick removed"
+[#22509]: https://github.com/hrydgard/ppsspp/issues/22509 "Upload video frames written partway into a framebuffer. Fixes Buzz Master Quiz videos"
+[#22511]: https://github.com/hrydgard/ppsspp/issues/22511 "Claude code review: Android inputbox fixes"
+[#22515]: https://github.com/hrydgard/ppsspp/issues/22515 "SSX On Tour: Recognize the game's memcpy, so its videos show"
+[#22520]: https://github.com/hrydgard/ppsspp/issues/22520 "Coded Arms Contagion: Add readback hock for lock-on, fix other readback issues"
+[#22523]: https://github.com/hrydgard/ppsspp/issues/22523 "Add AccurateSplines compat flag, enable for Coded Arms"
+[#22524]: https://github.com/hrydgard/ppsspp/issues/22524 "Fix gow vortex patch by making sure changed register value get's used"
+[#22532]: https://github.com/hrydgard/ppsspp/issues/22532 "SDL: Boot a file dropped onto the window"
+[#22538]: https://github.com/hrydgard/ppsspp/issues/22538 "UI: Switch to a much nicer \"beam algorithm\" for kb/controller UI navigation"
+[#22544]: https://github.com/hrydgard/ppsspp/issues/22544 "Libretro core fixes"
+[#22547]: https://github.com/hrydgard/ppsspp/issues/22547 "Vulkan: Batch Jackass' tiled in-place postprocess"
+[#22551]: https://github.com/hrydgard/ppsspp/issues/22551 "CPU equivalence 1/6: CPUEquivalence fuzzer, and the crashes and wrong code it found"
+[#22552]: https://github.com/hrydgard/ppsspp/issues/22552 "GE: Nest CALLs only two deep, like the hardware"
+[#22554]: https://github.com/hrydgard/ppsspp/issues/22554 "CPU equivalence 2/6: Run every core in the guest's rounding mode and flush-to-zero"
+[#22555]: https://github.com/hrydgard/ppsspp/issues/22555 "CPU equivalence 3/6: Decode shift and Allegrex bit op encodings as the PSP does"
+[#22557]: https://github.com/hrydgard/ppsspp/issues/22557 "CPU equivalence 5/6: vmin/vmax ordering, vmfvc and vcmov fixes"
+[#22558]: https://github.com/hrydgard/ppsspp/issues/22558 "CPU equivalence 6/6: ARM32 JIT fixes, and the docs"
+[#22559]: https://github.com/hrydgard/ppsspp/issues/22559 "Game browser: Add a more XMB-like list format, make default"
+[#22563]: https://github.com/hrydgard/ppsspp/issues/22563 "Remove the legacy (non-IR) x86-64 and ARM64 JITs"
+[#22564]: https://github.com/hrydgard/ppsspp/issues/22564 "ARM32: Replace the legacy JIT with an IR-based one"
+[#22565]: https://github.com/hrydgard/ppsspp/issues/22565 "Load game patches installed on a PSP, given its Fuse ID (Killzone: Liberation DLC)"
+[#22568]: https://github.com/hrydgard/ppsspp/issues/22568 "Accurate VFPU dot products in every IR backend, on by default"
+[#22571]: https://github.com/hrydgard/ppsspp/issues/22571 "VFPU: vrnds takes its seed from the vs field"
+[#22574]: https://github.com/hrydgard/ppsspp/issues/22574 "Add's support for indexed textures, luma-only texture replacement"
+[#22579]: https://github.com/hrydgard/ppsspp/issues/22579 "IR JIT: Multi-dot, compiling past branches, more Vec4 ops, and a sampling profiler"
+[#22581]: https://github.com/hrydgard/ppsspp/issues/22581 "Resistance: Retribution: Fix the crash after the angel boss"
+[#22585]: https://github.com/hrydgard/ppsspp/issues/22585 "Install Killzone: Liberation's DLC download without a PSP"
+[#22586]: https://github.com/hrydgard/ppsspp/issues/22586 "RISC-V and LoongArch64 JITs: Accurate dot products, recent IR features, and fuzzer fixes"
+[#22587]: https://github.com/hrydgard/ppsspp/issues/22587 "No-JIT speedups: IR interpreter block chaining, SIMD exact multi-dot, branchless skinning"
+[#22590]: https://github.com/hrydgard/ppsspp/issues/22590 "Cheats: Support PSPAR (_M) codes"
+[#22599]: https://github.com/hrydgard/ppsspp/issues/22599 "Move the \"hardware transform\" setting to developer tools, delete spline quality setting"
+[#22602]: https://github.com/hrydgard/ppsspp/issues/22602 "GPU: Rasterize software depth on a worker thread"
+[#22604]: https://github.com/hrydgard/ppsspp/issues/22604 "Debugger: Fix the Win32 VFPU window at high DPI, implement it in ImDebugger"
+[#22605]: https://github.com/hrydgard/ppsspp/issues/22605 "libretro: Hand DarkStalkers' 384x224 source image to the frontend"
+[#22608]: https://github.com/hrydgard/ppsspp/issues/22608 "SDL text: Reorder mixed-direction text with FriBidi"
+[#22611]: https://github.com/hrydgard/ppsspp/issues/22611 "Mic: Implement sceAudioWaitInputEnd/PollInputEnd (follow-up to #22459)"
+[#22614]: https://github.com/hrydgard/ppsspp/issues/22614 "Android 17: Local network permission, upload button, large-screen orientation"
+[#22617]: https://github.com/hrydgard/ppsspp/issues/22617 "Fix the Medievil Dragon Armor fire at 60hz"
+[#22618]: https://github.com/hrydgard/ppsspp/issues/22618 "GTA: Vice City Stories: Set the gas pedal on planes, so the hovercraft doesn't stick"
+[#22153]: https://github.com/hrydgard/ppsspp/issues/22153 "Switch: build the libretro core from this tree"
+[#22549]: https://github.com/hrydgard/ppsspp/issues/22549 "UDP(ENet) mode for adhocctl & aemu_postoffice relay"
+[#22595]: https://github.com/hrydgard/ppsspp/issues/22595 "Add https support to FreeBSD builds (which also unbreaks builds where curl is installed and detected by find_package). Also, explicitly include <clocale> to unbreak with newer clang"
+[#22603]: https://github.com/hrydgard/ppsspp/issues/22603 "Bejeweled 2: Work around race condition during loading, due to bad frame accounting"
+[#22610]: https://github.com/hrydgard/ppsspp/issues/22610 "Compat flag for Amagoushi no Yakata 3D investigation hit-test readback (fixed PR)"
+[#22616]: https://github.com/hrydgard/ppsspp/issues/22616 "Add built-in CSO packing functionality"
+[#22619]: https://github.com/hrydgard/ppsspp/issues/22619 "GE: Make hardware and software transform depth agree more often, and keep more near/far-plane draws on the GPU"
+[#22630]: https://github.com/hrydgard/ppsspp/issues/22630 "UI: Use Cmd for shortcuts on Mac and iOS, not Ctrl"
+[#22634]: https://github.com/hrydgard/ppsspp/issues/22634 "sceVideocodec: Hand pictures back when the PSP's decoder does (fixes MGS Peace Walker cutscene end)"
+[#22638]: https://github.com/hrydgard/ppsspp/issues/22638 "MSAA: Only multisample full size framebuffers"
+[#22654]: https://github.com/hrydgard/ppsspp/issues/22654 "Fix Android crashes and ANRs from the 1.20.5-beta1 Play reports"
+[#22659]: https://github.com/hrydgard/ppsspp/issues/22659 "Metal rendering backend"
+[#22665]: https://github.com/hrydgard/ppsspp/issues/22665 "Firmware install: Faster through parallelism"
+[#22667]: https://github.com/hrydgard/ppsspp/issues/22667 "Async savestates: compress and write on a worker thread"
+[#22668]: https://github.com/hrydgard/ppsspp/issues/22668 "Savestate loads: keep JIT blocks and textures, pause menu waits for loads, review fixes"
+[#22690]: https://github.com/hrydgard/ppsspp/issues/22690 "Media Engine part 1: Address space and core (off by default)"
+[#22705]: https://github.com/hrydgard/ppsspp/issues/22705 "Media Engine part 6: The audio block, and what the POPS manager needs from the kernel"
+[#22706]: https://github.com/hrydgard/ppsspp/issues/22706 "Tilt: Gyro-stabilized tilt on Android, right analog stick output"
+[#22707]: https://github.com/hrydgard/ppsspp/issues/22707 "Boot PS1 EBOOTs through the firmware's POPS emulator"
+[#22708]: https://github.com/hrydgard/ppsspp/issues/22708 "iOS: Feed the gyroscope into tilt input"
+[#22710]: https://github.com/hrydgard/ppsspp/issues/22710 "POPS part 2: PS1 rendering fixes, driven by compat.ini"
+[#22711]: https://github.com/hrydgard/ppsspp/issues/22711 "Activision Hits Remixed: Limit the front end to one frame per vblank"
+[#22714]: https://github.com/hrydgard/ppsspp/issues/22714 "VSH: UMD discs and UMD Video in the XMB"
+[#22715]: https://github.com/hrydgard/ppsspp/issues/22715 "VSH: Saved Data Utility, returning to the XMB, and network connection screen"
+[#22717]: https://github.com/hrydgard/ppsspp/issues/22717 "Syphon Filter: Logan's Shadow: Fix the explosion smoke crashing at 60fps"
+[#22718]: https://github.com/hrydgard/ppsspp/issues/22718 "Add overlay (bezel) support"
+[#22728]: https://github.com/hrydgard/ppsspp/issues/22728 "Multi-swapchain (multi-window rendering) support, for Metal"
+[#22731]: https://github.com/hrydgard/ppsspp/issues/22731 "Zuma: Correct aiming algorithm to behave better with analog sticks"
+[#22733]: https://github.com/hrydgard/ppsspp/issues/22733 "AppImage: Also package PPSSPPHeadless, as an AppImage of its own"
+[#22735]: https://github.com/hrydgard/ppsspp/issues/22735 "Multi-swapchain support for Vulkan (iOS TV mode, --game-window on Mac, Linux and Windows)"
+[#22738]: https://github.com/hrydgard/ppsspp/issues/22738 "Android TV mode, and an 'External display' setting (iOS and Android)"
+[#22740]: https://github.com/hrydgard/ppsspp/issues/22740 "Play UMD Video discs in the XMB from the game list, and fix video disc detection"
+[#22747]: https://github.com/hrydgard/ppsspp/issues/22747 "POPS: Boot PS1 disc images (cue/bin, ccd/img, mds/mdf, CHD, iso) as converted EBOOTs made on the fly"
+[#22749]: https://github.com/hrydgard/ppsspp/issues/22749 "PathBrowser: List the shares of a network server on Windows"
+[#22751]: https://github.com/hrydgard/ppsspp/issues/22751 "UI: Introduce rounded rectangle primitive, round off the corners of settings and some main screen buttons"
+[#22753]: https://github.com/hrydgard/ppsspp/issues/22753 "PathBrowser: Add a Network folder on Windows"
+[#22754]: https://github.com/hrydgard/ppsspp/issues/22754 "Syphon Filter: Make cutscene timing frame rate independent (Dark Mirror, Logan's Shadow)"
+[#22755]: https://github.com/hrydgard/ppsspp/issues/22755 "Another adhoc server ('SWAENET'), some logging reduction"
+[#22760]: https://github.com/hrydgard/ppsspp/issues/22760 "Better layouts for large screens"
+[#22761]: https://github.com/hrydgard/ppsspp/issues/22761 "Add Stereoscopic and Immersive VR to libretro core"
+[#22766]: https://github.com/hrydgard/ppsspp/issues/22766 "Android: Use OpenSL ES for audio on TVs, add audio API and MMAP settings"
+[#22768]: https://github.com/hrydgard/ppsspp/issues/22768 "XMB video: play MP4 and Motion JPEG from the memory stick"
+[#22771]: https://github.com/hrydgard/ppsspp/issues/22771 "Settings: Build the settings screen from pages described as data"
+[#22774]: https://github.com/hrydgard/ppsspp/issues/22774 "XMB: Show it in Recents, with an icon and its firmware version as the title"
+[#22779]: https://github.com/hrydgard/ppsspp/issues/22779 "Setting reorg part #1: Break out Speed Hacks and PSP Settings into their own sub pages."
+[#22782]: https://github.com/hrydgard/ppsspp/issues/22782 "Fixes for crashes and ANRs from the 1.21-beta1 Play reports"
+[#22785]: https://github.com/hrydgard/ppsspp/issues/22785 "Build FFmpeg from a trimmed, vendored copy instead of prebuilt libraries"
+[#22787]: https://github.com/hrydgard/ppsspp/issues/22787 "Ark vshctrl"
+[#22789]: https://github.com/hrydgard/ppsspp/issues/22789 "Xmb home exit"
+[#22792]: https://github.com/hrydgard/ppsspp/issues/22792 "Settings: General tab, pause screen save state refresh, UI polish"
+[#22807]: https://github.com/hrydgard/ppsspp/issues/22807 "Firmware UI sounds"
+[#22809]: https://github.com/hrydgard/ppsspp/issues/22809 "Fill in untranslated UI strings in 40 languages, fix wrong-language strings"
+[#22810]: https://github.com/hrydgard/ppsspp/issues/22810 "Implement support for setting two common driver flags for Turnip (custom Adreno driver)"
+[#22817]: https://github.com/hrydgard/ppsspp/issues/22817 "Fixes for crashes from the 1.20.5 beta Play reports: savedata list count, GL startup race"
+[#22823]: https://github.com/hrydgard/ppsspp/issues/22823 "sceNetInet: errno per thread as on hardware, and the socket table"
+[#22825]: https://github.com/hrydgard/ppsspp/issues/22825 "sceNetInet: Addresses in and out like the PSP"
+[#22826]: https://github.com/hrydgard/ppsspp/issues/22826 "sceNetInet: Socket options as the PSP keeps them"
+[#22827]: https://github.com/hrydgard/ppsspp/issues/22827 "sceNetInet: Poll and select as on hardware, and host sockets past FD_SETSIZE"
+[#22828]: https://github.com/hrydgard/ppsspp/issues/22828 "sceNetInet: Recvmsg, Sendmsg rewritten, and sendto without an address"
+[#22829]: https://github.com/hrydgard/ppsspp/issues/22829 "sceNetInet: TCP socket states and bind's port sharing"
+[#22831]: https://github.com/hrydgard/ppsspp/issues/22831 "Built-in aemu_postoffice relay next to the built-in ad hoc server"
+[#22835]: https://github.com/hrydgard/ppsspp/issues/22835 "Ad hoc 1/9: Socket fixes from the single-console tests"
+[#22838]: https://github.com/hrydgard/ppsspp/issues/22838 "Lag sync: Fix drift and pacing. Set built-in relay to pump every millisecond"
+[#22839]: https://github.com/hrydgard/ppsspp/issues/22839 "Play crash fixes: vertex range, interrupt and vtimer edge cases, GL push buffer"
+[#22843]: https://github.com/hrydgard/ppsspp/issues/22843 "Ad hoc 2/9: sceNetAdhocDiscover states, GetPeerInfo on the local MAC"
+[#22844]: https://github.com/hrydgard/ppsspp/issues/22844 "Ad hoc 3/9: sceNetAdhocMatching fixes from the pair tests"
+[#22845]: https://github.com/hrydgard/ppsspp/issues/22845 "Ad hoc 4/9: Run the adhocctl client on the CPU thread, don't wait for the login"
+[#22846]: https://github.com/hrydgard/ppsspp/issues/22846 "Ad hoc 5/9: Accurate PSP timing for adhocctl events"
+[#22847]: https://github.com/hrydgard/ppsspp/issues/22847 "Ad hoc 6/9: Fail entering game mode the way a PSP does"
+[#22848]: https://github.com/hrydgard/ppsspp/issues/22848 "Ad hoc 7/9: Leaving the network, and timing out a peer that left, as on a PSP"
+[#22851]: https://github.com/hrydgard/ppsspp/issues/22851 "Ad hoc 9/9: Fixes from playing games, and 8x faster ad hoc tests"
+[#22864]: https://github.com/hrydgard/ppsspp/issues/22864 "Ad hoc: Relay without fixed real-time waits"
+[#22869]: https://github.com/hrydgard/ppsspp/issues/22869 "Android: Allow custom Vulkan drivers on Mali too"
+[#22883]: https://github.com/hrydgard/ppsspp/issues/22883 "MIPSAnalyst: Add Koori no Bohyou (NPJH50186/ULJS00247) picking pass readback (Follow-up to #22514 and #22610)"
+[#22889]: https://github.com/hrydgard/ppsspp/issues/22889 "Android: Minor input and audio latency improvements"
+[#22891]: https://github.com/hrydgard/ppsspp/issues/22891 "Ad hoc: Fix NBA 2K13's joiner (scan list, relay self-connect, PtpFlush timing)"
+[#22892]: https://github.com/hrydgard/ppsspp/issues/22892 "sceNetInet: Timed waits end late, and the other calls cost what they do on a PSP"
+[#22894]: https://github.com/hrydgard/ppsspp/issues/22894 "Ad hoc: Fix Shaun White Snowboarding's game mode, send buffer occupancy, and FIXMEs settled on hardware"
+[#22897]: https://github.com/hrydgard/ppsspp/issues/22897 "Ad hoc relay: Deliver back-to-back PTP sends about 1 ms apart"
+[#22902]: https://github.com/hrydgard/ppsspp/issues/22902 "HLE: Fall back to our HLE when a game asks for a firmware module we haven't got"
+[#22903]: https://github.com/hrydgard/ppsspp/issues/22903 "sceIo: Let pre-3.80 XMB music browsers read the memory stick"
+[#22912]: https://github.com/hrydgard/ppsspp/issues/22912 "Vulkan: Work around a PowerVR crash when a vertex shader doesn't read the lights UBO"
+[#22913]: https://github.com/hrydgard/ppsspp/issues/22913 "Warn when the installed firmware is for a different PSP model"
+[#22919]: https://github.com/hrydgard/ppsspp/issues/22919 "Vulkan: Don't use cull distances on PowerVR"
+[#22934]: https://github.com/hrydgard/ppsspp/issues/22934 "VR: OpenXR on Vulkan, with single-pass stereo (Quest)"
+[#22936]: https://github.com/hrydgard/ppsspp/issues/22936 "GPU: Clip and cull on the CPU while keeping hardware transform, with CPU-lit clipped triangles"
+[#22939]: https://github.com/hrydgard/ppsspp/issues/22939 "Harden file format parsers against malformed input"
+[#22940]: https://github.com/hrydgard/ppsspp/issues/22940 "HLE: Range-check buffers and structs from game arguments"
+[#22944]: https://github.com/hrydgard/ppsspp/issues/22944 "Ad hoc: Bound what the server and peers can make us store"
+[#22945]: https://github.com/hrydgard/ppsspp/issues/22945 "Web server, HTTP client, inet: Check Origin and bound what the network can make us do"
+[#22946]: https://github.com/hrydgard/ppsspp/issues/22946 "Lang files, 7z, sound effects: Bound what downloaded content can do"
+[#22947]: https://github.com/hrydgard/ppsspp/issues/22947 "GE, texture packs, shaders: Bound memory access from GE commands and shared content"
+[#22956]: https://github.com/hrydgard/ppsspp/issues/22956 "Game browser: Ctrl/Cmd+wheel and Ctrl/Cmd+Plus/Minus icon zoom; unify wheel units; drop SDL2 leftovers"
+[#22961]: https://github.com/hrydgard/ppsspp/issues/22961 "sceNetApctl: Access point scans like a PSP's (MGS: Portable Ops and Peace Walker recruiting)"
+[#22968]: https://github.com/hrydgard/ppsspp/issues/22968 "Game browser: Just grid and list, with an icon size each"
+[#22974]: https://github.com/hrydgard/ppsspp/issues/22974 "KIRK: Make the ECDSA math about 700 times faster"
+[#22975]: https://github.com/hrydgard/ppsspp/issues/22975 "bundle `PPSSPPHeadless` in the existing appimage"
+[#22979]: https://github.com/hrydgard/ppsspp/issues/22979 "Compat: Report a small memory stick to MotoGP"
+[#22980]: https://github.com/hrydgard/ppsspp/issues/22980 "iOS: Metal only (drop MoltenVK), and full debug symbols in archives"
+[#22994]: https://github.com/hrydgard/ppsspp/issues/22994 "sceNetAdhocDiscover: Run the library's state machine; peers become visible when a PSP's would"
+[#23012]: https://github.com/hrydgard/ppsspp/issues/23012 "Add a 'Limit framerate to 30 fps' setting, and a compat flag for it"
+[#23015]: https://github.com/hrydgard/ppsspp/issues/23015 "Audio: Fix wrapping overflows, filter the SAS reverb's rate conversions"
+[#23024]: https://github.com/hrydgard/ppsspp/issues/23024 "Audio: Make smooth audio use similar buffersizes to classic audio. Show stats."
+[#23026]: https://github.com/hrydgard/ppsspp/issues/23026 "Rework 'Force real clock sync': Pace without spinning, shrink the audio buffer, call it Low-latency CPU timing"
+[#23035]: https://github.com/hrydgard/ppsspp/issues/23035 "IR JIT: Compile ~38% faster, and measure compile stalls"
+[#23036]: https://github.com/hrydgard/ppsspp/issues/23036 "Speed up module loading and unloading"
+[#23040]: https://github.com/hrydgard/ppsspp/issues/23040 "Export saves as zip files, and share or save frame dumps"
+[#23044]: https://github.com/hrydgard/ppsspp/issues/23044 "Report game crashes to the report server"
+[#23045]: https://github.com/hrydgard/ppsspp/issues/23045 "libretro: support Vulkan stereo and immersive VR"
+[#23047]: https://github.com/hrydgard/ppsspp/issues/23047 "Adreno 5xx: Work around framebuffer fetch (GL) and light ubershader (Vulkan) driver bugs"
+[#23049]: https://github.com/hrydgard/ppsspp/issues/23049 "IR JITs: Compile blocks faster"
+[#23053]: https://github.com/hrydgard/ppsspp/issues/23053 "JIT: Drop blocks whose code changed on a large icache invalidation"
+[#23054]: https://github.com/hrydgard/ppsspp/issues/23054 "VR: Remove OpenGL VR, VR is Vulkan only"
+[#23059]: https://github.com/hrydgard/ppsspp/issues/23059 "sceAac: Fix stream buffer overrun (Fortix crash), add LLE option"
+[#23071]: https://github.com/hrydgard/ppsspp/issues/23071 "Fix missing question videos in Buzz! Quiz World"
+[#23090]: https://github.com/hrydgard/ppsspp/issues/23090 "Camera: Make the XMB's Camera work, and fix capture restarts"
+[#23102]: https://github.com/hrydgard/ppsspp/issues/23102 "SOCOM FTB3: Read back the scene luminance block when the game reads it"
+[#23103]: https://github.com/hrydgard/ppsspp/issues/23103 "Gestures: Let the analog stick gesture drive either stick"
+[#23104]: https://github.com/hrydgard/ppsspp/issues/23104 "Android: Let a home screen shortcut boot the XMB"
+[#23105]: https://github.com/hrydgard/ppsspp/issues/23105 "Silent Hill: Origins: Fix framedump recording, and flashlight shadows and their flicker on hardware backends"
+[#23111]: https://github.com/hrydgard/ppsspp/issues/23111 "Game list: Play the sound muxed into ICON1.PMF, in sync with its video"
+[#23119]: https://github.com/hrydgard/ppsspp/issues/23119 "Split/Second: Read back the sun visibility buffer when the game counts it"
+[#23126]: https://github.com/hrydgard/ppsspp/issues/23126 "UMD Video: Faster playback"
+[#23135]: https://github.com/hrydgard/ppsspp/issues/23135 "SAS: Atrac3 voice streaming accuracy fixes"
+[#23137]: https://github.com/hrydgard/ppsspp/issues/23137 "Silent Hill: Shattered Memories: Fix flashlight shadows and floor lines"
+[#23139]: https://github.com/hrydgard/ppsspp/issues/23139 "Silent Hill: Origins flashlight fixes (D3D11 depth shift, TruncateBilinear)"
+[#23145]: https://github.com/hrydgard/ppsspp/issues/23145 "SOCOM FTB3: Smooth the sky (CLUT8 depal ramp interpolation), enable depth raster"
+[#23146]: https://github.com/hrydgard/ppsspp/issues/23146 "Vulkan: Write depth in the shader for discarding LESS draws on Adreno 6xx"
+[#23149]: https://github.com/hrydgard/ppsspp/issues/23149 "Screen-linear colors for Spider-Man 3 (compat flag), and D3D11 depth rounding fix"
+[#23150]: https://github.com/hrydgard/ppsspp/issues/23150 "OpenGL: Blit depth instead of drawing it on Adreno"
+[#23152]: https://github.com/hrydgard/ppsspp/issues/23152 "Vulkan: On Mali, keep the depth when only the stencil is cleared at bind"
+[#23156]: https://github.com/hrydgard/ppsspp/issues/23156 "Fix EQUAL depth redraws: Origins vertex snapping, Mali GL depth blit, PowerVR shader EQUAL"
+[#23157]: https://github.com/hrydgard/ppsspp/issues/23157 "Log RetroAchievements Rich Presence and display it in Discord"
+[#23160]: https://github.com/hrydgard/ppsspp/issues/23160 "Fix uneven 30fps when a game flips between halves of one buffer"
+[#23161]: https://github.com/hrydgard/ppsspp/issues/23161 "Fix a Spider-Man 3 crash on Android, and make runs agree across hosts and sessions"
+[#23046]: https://github.com/hrydgard/ppsspp/issues/23046 "LLE: Optionally run the firmware's sceUtility MsgDialog and OSK"
+[#23163]: https://github.com/hrydgard/ppsspp/issues/23163 "ARM64: Faster exact VFPU dot products on in-order cores"
+[#23165]: https://github.com/hrydgard/ppsspp/issues/23165 "ARM64: Faster exact VFPU dot products in the IR interpreter"
+[#23167]: https://github.com/hrydgard/ppsspp/issues/23167 "Audio: Fix a buzz from latching a refilled buffer's start too early"
+[#23168]: https://github.com/hrydgard/ppsspp/issues/23168 "VSH: Fix browsing and launching ARK-5 disc images"
+[#23169]: https://github.com/hrydgard/ppsspp/issues/23169 "VSH: Avoid false equalizer popups on game list transitions"
+[#23174]: https://github.com/hrydgard/ppsspp/issues/23174 "Replace the 'PPSSPP' sound theme with some new, less annoying sounds."
+[#23177]: https://github.com/hrydgard/ppsspp/issues/23177 "Kenka Banchou Bros: Read back the bloom source before the CPU bright pass"
+[#23187]: https://github.com/hrydgard/ppsspp/issues/23187 "Adhoc: No data from a peer before it's in the peer list (Kurohyou 2 room joins)"
+[#23189]: https://github.com/hrydgard/ppsspp/issues/23189 "NHL 07: Fix the long wait and the slow fade before infrastructure mode, and an Android crash"
+[#23192]: https://github.com/hrydgard/ppsspp/issues/23192 "IR: Keep vmmul, vtfm4, vcmp and vcrsp as vectors around the exact dot products"
+[#23194]: https://github.com/hrydgard/ppsspp/issues/23194 "x86-64 IR JIT: Vector vcmp, multi-dots and the cross product, like ARM64"
+[#23195]: https://github.com/hrydgard/ppsspp/issues/23195 "Lumines: Keep the VS lobby waiting for ESTABLISHED after accepting a challenge"
+[#23196]: https://github.com/hrydgard/ppsspp/issues/23196 "IR: Optimize the backends without multi-dots moves in vmmul and with 1-lane prefixes"
+[#23198]: https://github.com/hrydgard/ppsspp/issues/23198 "SDL: allow building the EGL context without X11"
+[#23206]: https://github.com/hrydgard/ppsspp/issues/23206 "Adhoc: Hold back PDP data from a peer not yet listed instead of dropping it"
+[#23220]: https://github.com/hrydgard/ppsspp/issues/23220 "Compat: Centered lines for MX vs ATV Reflex"
+[#23226]: https://github.com/hrydgard/ppsspp/issues/23226 "UMD Video: Fix pause on progressive discs, faster colour conversion and uploads"
+[#23234]: https://github.com/hrydgard/ppsspp/issues/23234 "Loader: Support multi-partition ISOs"
+[#23247]: https://github.com/hrydgard/ppsspp/issues/23247 "Lag sync: Start the clock when the boot is done"
+[#23253]: https://github.com/hrydgard/ppsspp/issues/23253 "Granular mixer: Fix overruns and underruns without lag sync, at boot and when the cap drops"
+[#23259]: https://github.com/hrydgard/ppsspp/issues/23259 "FramebufferManager: Read back Silent Hill: Origins' save icon block transfer"
+[#23260]: https://github.com/hrydgard/ppsspp/issues/23260 "VR: Fix stereo, make the pointer less prone to scrolling, add VR settings to the pause screen"
+[#23262]: https://github.com/hrydgard/ppsspp/issues/23262 "libretro: Nintendo Switch 2 (libounce) build"
+[#23264]: https://github.com/hrydgard/ppsspp/issues/23264 "Switch: Bring back the standalone SDL3 build as an .nro, with a CI job"
+[#23268]: https://github.com/hrydgard/ppsspp/issues/23268 "Switch: Build against p-sam's SDL3 port now that it has our touch and audio fixes"
+[#23279]: https://github.com/hrydgard/ppsspp/issues/23279 "Syphon Filter: Fix the LS ladder landing and the DM catwalk cutscene at 60fps"
+[#23280]: https://github.com/hrydgard/ppsspp/issues/23280 "Vulkan: Turn off per-sample shading with MSAA on Adreno 7xx, 8xx and X"
+[#23314]: https://github.com/hrydgard/ppsspp/issues/23314 "Android: Don't show the game on a second display on AYN devices, add 'Play on this screen'"
+[#23316]: https://github.com/hrydgard/ppsspp/issues/23316 "Don't boot PSP firmware updaters; show the installed firmware and Launch XMB on the install screen"
+[#23321]: https://github.com/hrydgard/ppsspp/issues/23321 "iOS/macOS: Info.plist updates, and download iCloud games in the background before booting them"
+[#23330]: https://github.com/hrydgard/ppsspp/issues/23330 "TexCache: Don't dump, replace or scale the PPGe font atlas at its fake address"
+[#23332]: https://github.com/hrydgard/ppsspp/issues/23332 "Update adhoc-servers.json to include my server"
+[#23335]: https://github.com/hrydgard/ppsspp/issues/23335 "RetroAchievements: Fixes from a review (hardcore debugger bypass, PBP hashing, retired clients)"
+[#23337]: https://github.com/hrydgard/ppsspp/issues/23337 "Metal: GPU family checks for A8/A8X, fix texture and encoder leaks and other review findings"
+[#23338]: https://github.com/hrydgard/ppsspp/issues/23338 "UI: Keep focus in slider popups during live updates, and don't close them with Enter"
+[#23339]: https://github.com/hrydgard/ppsspp/issues/23339 "Fix x64 UWP JIT crash on game start, plus minor fixes"
+[#23341]: https://github.com/hrydgard/ppsspp/issues/23341 "XMB: Allow firmware 1.00 and fix the version warning; Pause screen: Add Take screenshot"
+[#23344]: https://github.com/hrydgard/ppsspp/issues/23344 "Horizon: Retry the memory base when the kernel refuses a view"
+[#23346]: https://github.com/hrydgard/ppsspp/issues/23346 "sceNetInet: Support socket type 10, which keeps each send's data apart"
+[#23347]: https://github.com/hrydgard/ppsspp/issues/23347 "Adhoc: Balance HLE call stack for internal sceNetAdhocPdpSend/Recv"
+[#23348]: https://github.com/hrydgard/ppsspp/issues/23348 "Adhoc: Fix P2P matching cancel/timeout ping-pong loop"
+[#23350]: https://github.com/hrydgard/ppsspp/issues/23350 "iOS: Fix overlays: Save picked overlay images as PNG, and create the target folder first"
+[#23361]: https://github.com/hrydgard/ppsspp/issues/23361 "Silent Hill: Shattered Memories: Fix the unlit left part of the screen during door animations, and stop recreating a 1024x64 framebuffer"
+[#23366]: https://github.com/hrydgard/ppsspp/issues/23366 "Metal: Fix the startup crash on A8/A8X (iPad Air 2), caused by texture swizzles"
+[#23367]: https://github.com/hrydgard/ppsspp/issues/23367 "sceMpeg: Fix double free in PMP playback from calling ~H264Frames() on a live object"
+[#23368]: https://github.com/hrydgard/ppsspp/issues/23368 "Fix three crashes and ANRs from the first v2.0 Play reports"
+[#23370]: https://github.com/hrydgard/ppsspp/issues/23370 "Windows: Stay in fullscreen when the window is minimized and restored"
+[#23371]: https://github.com/hrydgard/ppsspp/issues/23371 "UI atlas: Build the atlas without buttons.svg, and stop retrying a failed atlas every frame"
+[#23372]: https://github.com/hrydgard/ppsspp/issues/23372 "VR: Fix swapped stereo eyes in games that flip only Z, add a swap-eyes setting"
+[#23373]: https://github.com/hrydgard/ppsspp/issues/23373 "Vulkan: Turn off MSAA sample shading on Adreno 6xx too"
+[#23380]: https://github.com/hrydgard/ppsspp/issues/23380 "GPU: Fix video texture clamping for frames copied row by row and frames smaller than 480x272"
+[#23382]: https://github.com/hrydgard/ppsspp/issues/23382 "UI: Edit the slider popups' value in the system input dialog on Android"
+[#23384]: https://github.com/hrydgard/ppsspp/issues/23384 "Fix two 2.0 slowdowns on phones: inline depth raster on Android/iOS, no fragment depth clamp for skinned draws"
+[#23391]: https://github.com/hrydgard/ppsspp/issues/23391 "Depal: Don't treat a CLUT with a big jump as a smooth ramp"
+[#23393]: https://github.com/hrydgard/ppsspp/issues/23393 "Vulkan: Recognize Mali-G1-Ultra for hardware texture scaling"
+[#23394]: https://github.com/hrydgard/ppsspp/issues/23394 "Memstick setup: Create the PSP folders when choosing app private data"
+[#23395]: https://github.com/hrydgard/ppsspp/issues/23395 "Don't convert a framebuffer back after it was only read in another format"
+[#23396]: https://github.com/hrydgard/ppsspp/issues/23396 "Launch PS1 EBOOTs from the XMB, and fix converted ones hanging with firmware 3.95 to 5.05"
+[#23399]: https://github.com/hrydgard/ppsspp/issues/23399 "Self-texturing: Fix MotorStorm copying the whole render target 31 times a frame"
+[#23400]: https://github.com/hrydgard/ppsspp/issues/23400 "Depal: Convert framebuffers in a separate pass for filtered draws, in Vulkan and OpenGL"
+[#23403]: https://github.com/hrydgard/ppsspp/issues/23403 "OpenGL: Fix vertex shader compile errors and flat shading on GL 3.0-3.2 (Panfrost)"
+[#23406]: https://github.com/hrydgard/ppsspp/issues/23406 "OpenGL: Fix S3TC textures in GLES builds, a framebuffer creation hang, and CLUT lookups on GL 3.0-3.2"
+[#23408]: https://github.com/hrydgard/ppsspp/issues/23408 "sceFont: Use the HLE by default again, and the real libfont only for listed games"
+[#23409]: https://github.com/hrydgard/ppsspp/issues/23409 "Compat: Report a small memory stick to the SBK Superbike games"
+[#23413]: https://github.com/hrydgard/ppsspp/issues/23413 "GPU: Skip the fragment shader depth clamp for flat draws at the depth limits"
+[#23416]: https://github.com/hrydgard/ppsspp/issues/23416 "sceSas: Mix on the emulation thread by default"
+[#23417]: https://github.com/hrydgard/ppsspp/issues/23417 "Vulkan: Create shader modules and pipelines one at a time on PowerVR"
+[#23419]: https://github.com/hrydgard/ppsspp/issues/23419 "Silent Hill: Shattered Memories: Fix the flashlight lighting up the wall behind trees, and delete TolerantDepthEqual"
+[#23423]: https://github.com/hrydgard/ppsspp/issues/23423 "Vulkan: Skip the PowerVR EQUAL depth test workaround for depth from the same pass"
+[#23429]: https://github.com/hrydgard/ppsspp/issues/23429 "macOS: Modern app icons, with dark, tinted and clear variants on macOS 26"
+[#23433]: https://github.com/hrydgard/ppsspp/issues/23433 "Adhoc: Fix game mode waking a thread from an unrelated wait when it ends"
+[#23434]: https://github.com/hrydgard/ppsspp/issues/23434 "sceFont: Fix font selection, Korean glyphs and shadows, tested on a PSP"
+[#23435]: https://github.com/hrydgard/ppsspp/issues/23435 "Adhoc: Lock the speed while scanning or joining a group, not only once you are in one"
+[#23436]: https://github.com/hrydgard/ppsspp/issues/23436 "Graphics: Add 3D projection hacks (field of view scale and aspect ratio) on all backends, remove VRForce"
+[#23438]: https://github.com/hrydgard/ppsspp/issues/23438 "Fix crashes and ANRs from Play reports on v2.0 (ME event after LoadExec, 32-bit Vulkan mapping, loader checks, Android UI thread)"
+[#23440]: https://github.com/hrydgard/ppsspp/issues/23440 "sceAudio: Wait for a SAS mix on the SAS thread before mixing the channels"
+[#23441]: https://github.com/hrydgard/ppsspp/issues/23441 "Move Fast memory to the developer settings, and fix ignoring bad accesses in the JITs (incl. ARM32)"
+[#23442]: https://github.com/hrydgard/ppsspp/issues/23442 "OpenCFile: Accept mode 'ab' with the libretro VFS, so shader caches are kept"
+[#23445]: https://github.com/hrydgard/ppsspp/issues/23445 "sceSas: Make the reverb resampling filters integer, and fix the output filter's alignment"
+[#23446]: https://github.com/hrydgard/ppsspp/issues/23446 "sceUtility: Reserve as much memory for the real mpeg.prx as for our HLE"
+[#23448]: https://github.com/hrydgard/ppsspp/issues/23448 "Misc fixes: FOV slider unit, SoftGPU curve culling, popup centering on resize"
+[#23449]: https://github.com/hrydgard/ppsspp/issues/23449 "Curves: Software-clip a patch only without clip distances, and only at the near plane"
+[#23450]: https://github.com/hrydgard/ppsspp/issues/23450 "UWP: Always handle the system Back request, so B on Xbox doesn't exit the app"
+[#23455]: https://github.com/hrydgard/ppsspp/issues/23455 "Metal: Respect Apple2/Apple3 limits, and cap the render scale by the max texture size"
+[#23456]: https://github.com/hrydgard/ppsspp/issues/23456 "Android: Open, start and close the audio streams on a thread of their own"
+[#23457]: https://github.com/hrydgard/ppsspp/issues/23457 "Fix crashes from the v2.0 Play reports: misaligned bounding box reads, JIT out of memory, popups outliving their screen, and more"
+[#23459]: https://github.com/hrydgard/ppsspp/issues/23459 "Fix ANRs from a stuck render or worker thread: break loops, swapchain acquire, thread pool teardown"
+[#23461]: https://github.com/hrydgard/ppsspp/issues/23461 "VSH: List the disc images in the current games folder in the XMB's game list"
+[#23463]: https://github.com/hrydgard/ppsspp/issues/23463 "DrawPixels: Don't reuse a cached texture made from the same bytes in another format"
+[#23464]: https://github.com/hrydgard/ppsspp/issues/23464 "OpenGL: Copy color between framebuffers with glCopyTexSubImage2D"
+[#23465]: https://github.com/hrydgard/ppsspp/issues/23465 "OpenGL: Blit depth before the current pass when it hasn't used depth yet"
+[#23466]: https://github.com/hrydgard/ppsspp/issues/23466 "Line expansion: Offset UVs by one texel again, not the whole texture"
+[#23379]: https://github.com/hrydgard/ppsspp/issues/23379 "Vulkan: Stop interpolating texture coordinates and colors at the centroid"
+[#23468]: https://github.com/hrydgard/ppsspp/issues/23468 "Fix Play crashes: status bar ANR, spline buffer overrun, no render pass after screenshots with Skip buffer effects"
+[#23469]: https://github.com/hrydgard/ppsspp/issues/23469 "Translate the JIT out-of-memory error, update aemu_postoffice, add the 6.3-inch iPhone screenshot size"
+[#23475]: https://github.com/hrydgard/ppsspp/issues/23475 "Fix memory safety bugs in file format parsers, and guard firmware auto-install"
+[#23477]: https://github.com/hrydgard/ppsspp/issues/23477 "Graphics: Add '3D camera hacks', bringing back the VR camera offsets on all backends"
+[#23478]: https://github.com/hrydgard/ppsspp/issues/23478 "Adhoc: Lock the speed for a pending join only while the server is there"
+[#23479]: https://github.com/hrydgard/ppsspp/issues/23479 "sceMpeg: Don't count the PMP packet's padding as data"
+[#23480]: https://github.com/hrydgard/ppsspp/issues/23480 "UI: Make context menus scroll, and place them 12px below their button"
+[#23486]: https://github.com/hrydgard/ppsspp/issues/23486 "Gran Turismo: Turn off the half-pixel camera jitter meant for the PSP's LCD"
+[#23490]: https://github.com/hrydgard/ppsspp/issues/23490 "x64 IR JIT: Make compiled blocks writable, then executable, on W^X platforms (UWP)"
+[#23491]: https://github.com/hrydgard/ppsspp/issues/23491 "Crash fixes from the v2.0 Play reports"
+[#23493]: https://github.com/hrydgard/ppsspp/issues/23493 "3D camera hacks: Relax culling when the view is changed, and update the sliders live"
+[#23494]: https://github.com/hrydgard/ppsspp/issues/23494 "GPU: Clip flat shaded draws at the near plane on the CPU, keeping hardware transform (Cars Race-O-Rama white dust on Mali)"
+[#23509]: https://github.com/hrydgard/ppsspp/issues/23509 "HLE: Keep the return value of the syscall after a frame limit hook's vblank wait"
+[#23510]: https://github.com/hrydgard/ppsspp/issues/23510 "Jeanne d'Arc: Hook the frame limiter so it runs at an even 30fps, or 60 with the 30fps limit off"
+[#23511]: https://github.com/hrydgard/ppsspp/issues/23511 "Compat: Limit Fate/Unlimited Codes, Bleach 7 and Kamen Rider SCH to 30fps"
+[#23512]: https://github.com/hrydgard/ppsspp/issues/23512 "Android: Fix system bars and window sizing issues (re-hide bars before Android 11, split screen, hardware scaling)"
+[#23513]: https://github.com/hrydgard/ppsspp/issues/23513 "Fix crashes from Play reports: null atlas images, external display, large sound files, exit"
+[#23514]: https://github.com/hrydgard/ppsspp/issues/23514 "Compat: Limit Burnout Dominator to 30fps, and Crazy Taxi only in ad hoc (new LimitFrameRateTo30InAdhoc)"
+[#23515]: https://github.com/hrydgard/ppsspp/issues/23515 "OpenXR - Remove obsolete ForceMono"
+[#23524]: https://github.com/hrydgard/ppsspp/issues/23524 "Android: Move theme bar color changes, SD card lookup, mic stream and sensor setup off the UI thread"
+[#23525]: https://github.com/hrydgard/ppsspp/issues/23525 "Fix crashes: CRC thread creation failure, bounding box test with large indexed draws"
+[#23527]: https://github.com/hrydgard/ppsspp/issues/23527 "Gamedata install: Don't fail old savestates over counts the dialog never used"
+[#23528]: https://github.com/hrydgard/ppsspp/issues/23528 "SaveState: Only say a state is from a newer version when it is"
+[#23529]: https://github.com/hrydgard/ppsspp/issues/23529 "SaveState: Stop failing loads over values real versions save"
+[#23530]: https://github.com/hrydgard/ppsspp/issues/23530 "Misc fixes: game start intro, Remote ISO on SD card, Android haptics, GE debugger stepping"
+[#23532]: https://github.com/hrydgard/ppsspp/issues/23532 "Cheats: Add an info button that shows what a cheat does"
+[#23533]: https://github.com/hrydgard/ppsspp/issues/23533 "Compat: Limit Bleach: Heat the Soul 1 to 6 to 30fps in ad hoc"
+[#23540]: https://github.com/hrydgard/ppsspp/issues/23540 "Adhoc: Get the server list from the report server, with server status and uptime"
+[#23541]: https://github.com/hrydgard/ppsspp/issues/23541 "Firmware: Add an option to launch the XMB at startup, and --xmb as an alias for --vsh"
+[#23543]: https://github.com/hrydgard/ppsspp/issues/23543 "Fix crashes and ANRs: thread name use-after-free, small root thread stack, GL framebuffer status, companion ELF reads, sensor events and orientation on the UI thread"
+[#23545]: https://github.com/hrydgard/ppsspp/issues/23545 "SaveState: Load older states with pending HLE calls, clamp more old values"
+[#23548]: https://github.com/hrydgard/ppsspp/issues/23548 "Texture filtering: Don't force nearest on framebuffers"
+[#23551]: https://github.com/hrydgard/ppsspp/issues/23551 "iOS: Hide the screen rotation setting on iPad"
+[#23553]: https://github.com/hrydgard/ppsspp/issues/23553 "Flat stereo: Separate the eyes like VR, add a separation setting, and move the settings to their own page"
+[#23555]: https://github.com/hrydgard/ppsspp/issues/23555 "GPU: Allow textures and CLUTs in the scratchpad"
+[#23556]: https://github.com/hrydgard/ppsspp/issues/23556 "Compat: Disallow framebuffers at an offset in all WWE SmackDown vs RAW games"
+[#23560]: https://github.com/hrydgard/ppsspp/issues/23560 "GLES: Turn off range culling on Mali with OpenGL ES 2.0"
+[#23561]: https://github.com/hrydgard/ppsspp/issues/23561 "Android: Fix crashes and ANRs from the v2.0.1 Play reports"
+[#23562]: https://github.com/hrydgard/ppsspp/issues/23562 "Metal: Check the Mac GPU families in feature detection, instead of assuming every Mac GPU has everything"
+[#23563]: https://github.com/hrydgard/ppsspp/issues/23563 "Metal: Add stereo rendering, with layered rendering"
+[#23566]: https://github.com/hrydgard/ppsspp/issues/23566 "Compat: Recopy self-textured reads in Silent Hill: Shattered Memories"
+[#23568]: https://github.com/hrydgard/ppsspp/issues/23568 "Fix the black window of the non-VR build on Meta Quest"
+[#23571]: https://github.com/hrydgard/ppsspp/issues/23571 "OpenGL: Don't use GL_ARB_shader_bit_encoding on Intel desktop GL below 3.3"
+[#23576]: https://github.com/hrydgard/ppsspp/issues/23576 "Net: Warn about MAC addresses with the group bit set, seed the MAC generator properly"
+[#23577]: https://github.com/hrydgard/ppsspp/issues/23577 "Fix the sharp bilinear shader on older Mali GPUs, the savedata name check and callbacks during non-CB waits; remove stale reports"
+[#23578]: https://github.com/hrydgard/ppsspp/issues/23578 "Fix crashes in the memory view, immediate vertices, SpriteBorderFix and CoreTiming"
+[#23587]: https://github.com/hrydgard/ppsspp/issues/23587 "libretro: forward emulated vibration to the frontend's rumble interface"
+[#23588]: https://github.com/hrydgard/ppsspp/issues/23588 "HLE: Keep the HLE sceMpeg and sceMp4 when the installed firmware is older than the game needs"
+[#23591]: https://github.com/hrydgard/ppsspp/issues/23591 "Fix crashes from the Play reports: Vulkan swapchain failures, Oboe disconnects, and a few more"

@@ -180,6 +180,7 @@ option(USING_EGL "Set to ON if target environment uses EGL" ${USING_EGL})
 option(USING_FBDEV "Set to ON if target environment uses fbdev (eg. Pandora)" ${USING_FBDEV})
 option(USING_GLES2 "Set to ON if target device uses OpenGL ES 2.0" ${USING_GLES2})
 option(USING_X11_VULKAN "Set to OFF if target environment doesn't use X11 for Vulkan" ON)
+option(PPSSPP_NO_X11 "Set to ON if target environment has no X11 headers (SDL/EGL)" OFF)
 option(USE_WAYLAND_WSI "Enable or disable Wayland WSI support for Vulkan" ON)
 option(USE_VULKAN_DISPLAY_KHR "Enable or disable full screen display of Vulkan" ${USE_VULKAN_DISPLAY_KHR})
 # :: Frontends
@@ -203,6 +204,10 @@ option(USE_SYSTEM_LIBCHDR "Dynamically link against system libchdr" ${USE_SYSTEM
 option(USE_SYSTEM_LIBZIP "Dynamically link against system libzip" ${USE_SYSTEM_LIBZIP})
 
 option(USE_SYSTEM_LIBPNG "Dynamically link against system libpng" ON)
+if(MACOSX AND NOT IOS)
+	# The app runs on Macs without Homebrew.
+	set(USE_SYSTEM_LIBPNG OFF)
+endif()
 option(USE_SYSTEM_RAPIDJSON "Build using system rapidjson" ${USE_SYSTEM_RAPIDJSON})
 option(USE_SYSTEM_ZSTD "Dynamically link against system zstd" ${USE_SYSTEM_ZSTD})
 option(USE_SYSTEM_MINIUPNPC "Dynamically link against system miniUPnPc" ${USE_SYSTEM_MINIUPNPC})
@@ -285,6 +290,21 @@ if(USE_LIBNX)
 	# out-of-tree Switch builds that passed it themselves. There is no GLU
 	# on the Switch either.
 	add_compile_definitions(HAVE_LIBNX GLEW_NO_GLU)
+	# The same two stand-ins as the libretro core's libnx build (libretro/Makefile):
+	# ext/aemu_postoffice only includes <netinet/in.h> under __unix, and its enet's
+	# IPv6 constants don't compile against the Switch's struct in6_addr.
+	add_compile_definitions(__unix ENET_IPV4_ONLY)
+	# The generated glsym headers GLSwitch.h includes, ahead of libretro-common's own.
+	include_directories(BEFORE libretro)
+	set(MOBILE_DEVICE ON)
+	# SDL creates the GL context through libnx's EGL itself.
+	set(USING_EGL OFF)
+	set(USE_DISCORD OFF)
+	set(USE_MINIUPNPC OFF)
+	# No dynamic loading on the Switch, but its CMake platform file still says -ldl.
+	set(CMAKE_DL_LIBS "")
+	# switch-mesa. The GL entry points come from eglGetProcAddress, so no libGL.
+	set(OPENGL_LIBRARIES EGL glapi drm_nouveau)
 endif()
 
 if(ANDROID)
@@ -339,7 +359,10 @@ if(IOS AND NOT LIBRETRO)
 	set(NO_OPENGL ON)
 endif()
 
-if(NOT OPENGL_LIBRARIES AND NOT NO_OPENGL)
+if(NOT OPENGL_LIBRARIES AND NOT NO_OPENGL AND APPLE)
+	# By name, for the reason given at the Cocoa framework below.
+	set(OPENGL_LIBRARIES "-framework OpenGL")
+elseif(NOT OPENGL_LIBRARIES AND NOT NO_OPENGL)
 	if(POLICY CMP0072)
 		cmake_policy(SET CMP0072 NEW)
 	endif()
@@ -357,7 +380,14 @@ set(SDL_LIB_TARGET "")
 set(SDL_TTF_LIB_TARGET "")
 set(FONTCONFIG_LIB_TARGET "")
 
-if(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
+if(MACOSX AND NOT IOS AND NOT LIBRETRO)
+	# The official SDL3.framework (arm64 + x86_64, macOS 11+) from the SDL/macOS submodule, which the
+	# app bundle carries in Contents/Frameworks. Forced, so a cache from an earlier configure can't keep
+	# pointing at a Homebrew SDL3 that users don't have.
+	set(SDL3_DIR "${CMAKE_SOURCE_DIR}/SDL/macOS/SDL3.framework/Resources/CMake" CACHE PATH "SDL3 CMake config" FORCE)
+	find_package(SDL3 CONFIG REQUIRED)
+	set(SDL_LIB_TARGET SDL3::SDL3)
+elseif(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
 	find_package(SDL3 QUIET)
 	if(NOT SDL3_FOUND)
 		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
@@ -367,6 +397,11 @@ if(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
 		endif()
 	endif()
 	set(SDL_LIB_TARGET SDL3::SDL3)
+endif()
+
+# The Switch has no SDL3_ttf, and the UI falls back to the font atlas without it. The Mac draws text with
+# Cocoa (TextDrawerCocoa) and doesn't need it.
+if(SDL_LIB_TARGET AND NOT USE_LIBNX AND NOT MACOSX)
 	find_package(SDL3_ttf QUIET)
 	if(NOT SDL3_ttf_FOUND)
 		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
@@ -403,9 +438,11 @@ endif()
 include(FindThreads)
 
 if(APPLE)
-	find_library(COCOA_LIBRARY Cocoa)
-	find_library(IOKIT_LIBRARY IOKit)
-	find_library(QUARTZ_CORE_LIBRARY QuartzCore)
+	# Link system frameworks by name, not find_library(): a full path adds -F for the SDK CMake found, which can differ
+	# from the compiler's default SDK (Command Line Tools vs Xcode), mixing the two SDKs' headers.
+	set(COCOA_LIBRARY "-framework Cocoa")
+	set(IOKIT_LIBRARY "-framework IOKit")
+	set(QUARTZ_CORE_LIBRARY "-framework QuartzCore")
 endif()
 
 include_directories("${CMAKE_SOURCE_DIR}")
@@ -418,6 +455,9 @@ if(USING_EGL)
 endif()
 if(USING_FBDEV)
 	add_compile_definitions(USING_FBDEV EGL_NO_X11)
+endif()
+if(PPSSPP_NO_X11)
+	add_compile_definitions(PPSSPP_NO_X11)
 endif()
 if(USING_GLES2)
 	add_compile_definitions(USING_GLES2)
@@ -1370,7 +1410,7 @@ if(HEADLESS)
 		target_link_libraries(PPSSPPHeadless ${FONTCONFIG_LIB_TARGET})
 	endif()
 	if(WIN32)
-		target_link_libraries(PPSSPPHeadless d2d1 dwrite d3d11)
+		target_link_libraries(PPSSPPHeadless d2d1 dwrite d3d11 mfuuid comctl32)
 	endif()
 	setup_target_project(PPSSPPHeadless headless)
 endif()
@@ -1438,7 +1478,7 @@ if(UNITTEST)
 		target_link_libraries(PPSSPPUnitTest ${FONTCONFIG_LIB_TARGET})
 	endif()
 	if(WIN32)
-		target_link_libraries(PPSSPPUnitTest d2d1 dwrite d3d11)
+		target_link_libraries(PPSSPPUnitTest d2d1 dwrite d3d11 mfuuid comctl32)
 	endif()
 	setup_target_project(PPSSPPUnitTest unittest)
 	add_test(arm64_emitter PPSSPPUnitTest Arm64Emitter)
@@ -1484,16 +1524,43 @@ if(TargetBin)
 		if(NOT IOS)
 			if(GOLD)
 				set(ICON_PATH_ABS ${CMAKE_CURRENT_SOURCE_DIR}/icons/ppsspp_gold.icns)
+				set(ICON_COMPOSER_NAME PPSSPPGold)
 				set(MACOSX_BUNDLE_ICON_FILE ppsspp_gold.icns)
 				set(MACOSX_BUNDLE_BUNDLE_NAME "PPSSPP Gold")
 				set(MACOSX_BUNDLE_GUI_IDENTIFIER org.ppsspp.ppssppgold)
 			else()
 				set(ICON_PATH_ABS ${CMAKE_CURRENT_SOURCE_DIR}/icons/ppsspp.icns)
+				set(ICON_COMPOSER_NAME PPSSPP)
 				set(MACOSX_BUNDLE_ICON_FILE ppsspp.icns)
 				set(MACOSX_BUNDLE_BUNDLE_NAME "PPSSPP")
 				set(MACOSX_BUNDLE_GUI_IDENTIFIER org.ppsspp.ppsspp)
 			endif()
 			set_source_files_properties(${ICON_PATH_ABS} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+
+			# macOS 26 and later draw the light, dark and tinted app icons from an Icon Composer
+			# file, compiled into Assets.car (CFBundleIconName in Info.plist). Compiling it needs
+			# actool from Xcode 26 or later. Without it, and on older macOS, the .icns is used.
+			execute_process(COMMAND xcrun actool --version
+				OUTPUT_VARIABLE ACTOOL_VERSION_PLIST ERROR_QUIET RESULT_VARIABLE ACTOOL_RESULT)
+			string(REGEX MATCH "<key>short-bundle-version</key>[ \t\r\n]*<string>([0-9]+)" ACTOOL_VERSION_MATCH "${ACTOOL_VERSION_PLIST}")
+			if(ACTOOL_RESULT EQUAL 0 AND ACTOOL_VERSION_MATCH AND CMAKE_MATCH_1 GREATER_EQUAL 26)
+				set(ICON_COMPOSER_FILE ${CMAKE_CURRENT_SOURCE_DIR}/icons/${ICON_COMPOSER_NAME}.icon)
+				set(ICON_ASSETS_DIR ${CMAKE_CURRENT_BINARY_DIR}/icon-assets)
+				set(ICON_ASSETS_CAR ${ICON_ASSETS_DIR}/Assets.car)
+				add_custom_command(OUTPUT ${ICON_ASSETS_CAR}
+					COMMAND ${CMAKE_COMMAND} -E make_directory ${ICON_ASSETS_DIR}
+					COMMAND xcrun actool --compile ${ICON_ASSETS_DIR} --platform macosx
+						--minimum-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}
+						--app-icon ${ICON_COMPOSER_NAME}
+						--output-partial-info-plist ${ICON_ASSETS_DIR}/partial.plist
+						--errors --warnings ${ICON_COMPOSER_FILE}
+					DEPENDS ${ICON_COMPOSER_FILE}/icon.json ${ICON_COMPOSER_FILE}/Assets/glyph.png
+					VERBATIM)
+				set_source_files_properties(${ICON_ASSETS_CAR} PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources")
+				list(APPEND ICON_PATH_ABS ${ICON_ASSETS_CAR})
+			else()
+				message(STATUS "actool from Xcode 26 or later not found, the app icon has no dark or tinted variants")
+			endif()
 		endif()
 
 		# TODO: there must a native way to copy these.
@@ -1520,10 +1587,10 @@ if(TargetBin)
 
 		if(TVOS)
 			set(AssetCatalog "${CMAKE_SOURCE_DIR}/ios/tvOS-assets.xcassets")
-			add_executable(${TargetBin} MACOSX_BUNDLE ${NativeAssets} ${BigFontAssets} ${UIImages} ${AssetCatalog} ${SHADER_FILES} ${THEME_FILE} ${DEBUGGER_FILES} ${WEB_UPLOAD_FILES} ${FLASH0_FILES} ${LANG_FILES} ${NativeAppSource})
+			add_executable(${TargetBin} MACOSX_BUNDLE ${NativeAssets} ${BigFontAssets} ${UIImages} ${AssetCatalog} ${SHADER_FILES} ${THEME_FILE} ${DEBUGGER_FILES} ${WEB_UPLOAD_FILES} ${FLASH0_FILES} ${LANG_FILES} ${NativeAppSource} ios/PrivacyInfo.xcprivacy)
 		elseif(IOS)
 			set(AssetCatalog "${CMAKE_SOURCE_DIR}/ios/assets.xcassets")
-			add_executable(${TargetBin} MACOSX_BUNDLE ${NativeAssets} ${BigFontAssets} ${UIImages} ${AssetCatalog} ${SHADER_FILES} ${THEME_FILE} ${DEBUGGER_FILES} ${WEB_UPLOAD_FILES} ${FLASH0_FILES} ${LANG_FILES} ${NativeAppSource} "ios/Launch Screen.storyboard")
+			add_executable(${TargetBin} MACOSX_BUNDLE ${NativeAssets} ${BigFontAssets} ${UIImages} ${AssetCatalog} ${SHADER_FILES} ${THEME_FILE} ${DEBUGGER_FILES} ${WEB_UPLOAD_FILES} ${FLASH0_FILES} ${LANG_FILES} ${NativeAppSource} "ios/Launch Screen.storyboard" ios/PrivacyInfo.xcprivacy)
 		else()
 			add_executable(${TargetBin} MACOSX_BUNDLE ${ICON_PATH_ABS} ${NativeAssets} ${BigFontAssets} ${UIImages} ${SHADER_FILES} ${THEME_FILE} ${DEBUGGER_FILES} ${WEB_UPLOAD_FILES} ${FLASH0_FILES} ${LANG_FILES} ${NativeAppSource})
 			file(INSTALL "${CMAKE_SOURCE_DIR}/ext/vulkan/macOS/Frameworks/libMoltenVK.dylib" DESTINATION "${CMAKE_BINARY_DIR}/${TargetBin}.app/Contents/Frameworks/")
@@ -1548,6 +1615,20 @@ if(TargetBin)
 		target_link_libraries(${TargetBin} ${CMAKE_THREAD_LIBS_INIT} ${targetExtraLibs} ppsspp_ui)
 	else()
 		target_link_libraries(${TargetBin} ${CMAKE_THREAD_LIBS_INIT} ${targetExtraLibs} Core)
+	endif()
+	if(USE_LIBNX)
+		# The homebrew package. It reads its assets from /switch/ppsspp/assets on the SD card.
+		execute_process(COMMAND git describe --always
+			WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+			OUTPUT_VARIABLE NRO_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+		# The NACP has 16 bytes for it, so v1.20.4-5532-gaf92105e81 becomes 1.20.4-5532.
+		string(REGEX REPLACE "^v" "" NRO_VERSION "${NRO_VERSION}")
+		string(REGEX REPLACE "-g[0-9a-f]+$" "" NRO_VERSION "${NRO_VERSION}")
+		if(NOT NRO_VERSION)
+			set(NRO_VERSION "unknown")
+		endif()
+		nx_generate_nacp(${TargetBin}.nacp NAME "PPSSPP" AUTHOR "PPSSPP Team" VERSION "${NRO_VERSION}")
+		nx_create_nro(${TargetBin} NACP ${TargetBin}.nacp ICON ${CMAKE_SOURCE_DIR}/icons/icon-256.jpg)
 	endif()
 endif()
 
@@ -1637,7 +1718,7 @@ if(IOS AND NOT LIBRETRO)
 	)
 	set_target_properties(${TargetBin} PROPERTIES
 		XCODE_GENERATE_SCHEME YES  # Avoid the scheme bloat in XCode by only setting it to YES for this target.
-		RESOURCE "ios/Launch Screen.storyboard;ios/assets.xcassets"
+		RESOURCE "ios/Launch Screen.storyboard;ios/assets.xcassets;ios/PrivacyInfo.xcprivacy"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${BUNDLE_IDENTIFIER}
 		XCODE_ATTRIBUTE_PRODUCT_NAME ${PRODUCT_NAME}
 		XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME ${ICON_NAME}
@@ -1667,7 +1748,7 @@ if(IOS AND NOT LIBRETRO)
 		# The launch storyboard and the iOS asset catalog are iPhone/iPad only. tvOS has a layered
 		# icon and Top Shelf images of its own, made by ios/generate_tvos_icons.py.
 		set_target_properties(${TargetBin} PROPERTIES
-			RESOURCE "ios/tvOS-assets.xcassets"
+			RESOURCE "ios/tvOS-assets.xcassets;ios/PrivacyInfo.xcprivacy"
 			XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
 			XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET ""
 			XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET ${DEPLOYMENT_TARGET}
@@ -1724,7 +1805,7 @@ if(IOS AND NOT LIBRETRO)
 	endif()
 endif()
 
-if(MACOSX AND NOT IOS)
+if(MACOSX AND NOT IOS AND TargetBin)
 	if(GOLD)
 		set_target_properties(${TargetBin} PROPERTIES
 			MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macOS/InfoGold.plist"
@@ -1734,6 +1815,16 @@ if(MACOSX AND NOT IOS)
 			MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/macOS/Info.plist"
 		)
 	endif()
+	# Copy SDL3.framework into the bundle, and look for it only there, not in the source tree.
+	set_target_properties(${TargetBin} PROPERTIES
+		BUILD_WITH_INSTALL_RPATH ON
+		INSTALL_RPATH "@executable_path/../Frameworks"
+	)
+	add_custom_command(TARGET ${TargetBin} POST_BUILD
+		COMMAND rm -rf "$<TARGET_BUNDLE_CONTENT_DIR:${TargetBin}>/Frameworks/SDL3.framework"
+		COMMAND ditto "${CMAKE_SOURCE_DIR}/SDL/macOS/SDL3.framework" "$<TARGET_BUNDLE_CONTENT_DIR:${TargetBin}>/Frameworks/SDL3.framework"
+		COMMAND /bin/bash "${CMAKE_SOURCE_DIR}/macOS/set-bundle-version.sh" "$<TARGET_BUNDLE_DIR:${TargetBin}>" "${CMAKE_BINARY_DIR}/git-version.cpp"
+	)
 endif()
 
 if(UNIX AND NOT ANDROID AND NOT APPLE)

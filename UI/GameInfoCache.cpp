@@ -43,9 +43,11 @@
 #include "Core/System.h"
 #include "Core/Util/GameDB.h"
 #include "Core/Loaders.h"
+#include "Core/HLE/sceUmd.h"
 #include "Core/Util/GameManager.h"
 #include "Core/Util/PSARUnpack.h"
 #include "Core/Util/RecentFiles.h"
+#include "Core/Util/DarwinFileSystemServices.h"
 #include "Core/Config.h"
 #include "UI/GameInfoCache.h"
 
@@ -227,13 +229,15 @@ u64 GameInfo::GetSizeUncompressedInBytes() {
 	default:
 	{
 		std::string errorString;
-		BlockDevice *blockDevice = ConstructBlockDevice(GetFileLoader().get(), &errorString);
+		// Hold on to the loader while the block device uses it, a work item can dispose of ours meanwhile.
+		std::shared_ptr<FileLoader> loader = GetFileLoader();
+		BlockDevice *blockDevice = ConstructBlockDevice(loader.get(), &errorString);
 		if (blockDevice) {
 			u64 size = blockDevice->GetUncompressedSize();
 			delete blockDevice;
 			return size;
 		} else {
-			return GetFileLoader()->FileSize();
+			return loader->FileSize();
 		}
 	}
 	}
@@ -371,8 +375,8 @@ bool IsInstalledGameData(const Path &saveDir) {
 }
 
 bool GameInfo::CreateLoader() {
+	std::lock_guard<std::mutex> guard(loaderLock);
 	if (!fileLoader) {
-		std::lock_guard<std::mutex> guard(loaderLock);
 		fileLoader.reset(ConstructFileLoader(filePath_));
 		if (!fileLoader)
 			return false;
@@ -471,13 +475,13 @@ void GameInfo::FinishPendingTextureLoads(Draw::DrawContext *draw) {
 		return;
 	}
 	if (icon.dataLoaded && !icon.texture) {
-		SetupTexture(draw, icon, 2048, 2048);
+		SetupTexture(draw, icon, 4096, 4096);
 	}
 	if (pic0.dataLoaded && !pic0.texture) {
-		SetupTexture(draw, pic0);
+		SetupTexture(draw, pic0, 8192, 8192);
 	}
 	if (pic1.dataLoaded && !pic1.texture) {
-		SetupTexture(draw, pic1);
+		SetupTexture(draw, pic1, 8192, 8192);
 	}
 }
 
@@ -620,6 +624,22 @@ public:
 	void Run() override {
 		// Every exit from here has to MarkReadyNoLock(flags_) - otherwise those bits stay in
 		// pendingFlags forever and GetInfo() will never ask for them again.
+#ifdef DARWIN_CLOUD_DOWNLOADS
+		if (DarwinIsNotDownloaded(gamePath_)) {
+			// Reading it would download all of it, just for an icon. Go by the name until it's on the device
+			// (booting it downloads it, and makes the cache forget this).
+			const std::string extension = gamePath_.GetFileExtension();
+			std::unique_lock<std::mutex> lock(info_->lock);
+			if (extension == ".iso" || extension == ".cso" || extension == ".chd") {
+				info_->fileType = IdentifiedFileType::PSP_ISO;
+			} else if (extension == ".pbp") {
+				info_->fileType = IdentifiedFileType::PSP_PBP;
+			}
+			info_->notDownloaded = true;
+			info_->MarkReadyNoLock(flags_);
+			return;
+		}
+#endif
 		if (!info_->CreateLoader() || !info_->GetFileLoader()) {
 			// Mark everything requested as done, so the caller can handle the missing data.
 			std::unique_lock<std::mutex> lock(info_->lock);
@@ -919,7 +939,9 @@ handleELF:
 					info_->MarkReadyNoLock(flags_);
 					return;
 				}
-				std::shared_ptr<BlockDevice> bd(ConstructBlockDevice(info_->GetFileLoader().get(), &errorString));
+				// The block device doesn't own the loader, fl keeps it alive. Asking info_ again could get a different
+				// one: another work item for this game disposes of info_'s loader when it finishes.
+				std::shared_ptr<BlockDevice> bd(ConstructBlockDevice(fl.get(), &errorString));
 				if (!bd) {
 					ERROR_LOG(Log::Loader, "Failed constructing block device for ISO %s: %s", info_->GetFilePath().ToVisualString().c_str(), errorString.c_str());
 					std::unique_lock<std::mutex> lock(info_->lock);
@@ -931,6 +953,20 @@ handleELF:
 				// Alright, let's fetch the PARAM.SFO.
 				if (flags_ & GameInfoFlags::PARAM_SFO) {
 					std::string paramSFOcontents;
+
+					// For launching: a disc with both a game and video asks which to start. Two small reads,
+					// with the directory tree already loaded.
+					u32 discType = 0;
+					bool bootable = false;
+					if (fileType == IdentifiedFileType::PSP_ISO) {
+						discType = DetectUmdDiscType(&umd, "");
+						bootable = (discType & PSP_UMD_TYPE_VIDEO) && UmdHasBootableGame(&umd);
+					}
+					{
+						std::lock_guard<std::mutex> lock(info_->lock);
+						info_->umdDiscType = discType;
+						info_->umdHasBootableGame = bootable;
+					}
 
 					if (ReadFileToString(&umd, join(gameRoot, "PARAM.SFO"), &paramSFOcontents, nullptr)) {
 						{
@@ -1133,6 +1169,11 @@ void GameInfoCache::FlushBGs() {
 		}
 		iter.second->hasFlags &= ~(GameInfoFlags::PIC0 | GameInfoFlags::PIC1 | GameInfoFlags::SND);
 	}
+}
+
+void GameInfoCache::Forget(const Path &gamePath) {
+	std::lock_guard<std::mutex> lock(mapLock_);
+	info_.erase(gamePath.ToString());
 }
 
 void GameInfoCache::PurgeType(IdentifiedFileType fileType) {

@@ -174,10 +174,6 @@ static void OnMemoryStickOther(SystemPageState *state) {
 
 #endif
 
-static void OnJitAffectingSetting() {
-	System_PostUIMessage(UIMessage::REQUEST_CLEAR_JIT);
-}
-
 // A firmware only has the files of the model it was installed for, and its XMB looks for the files of
 // the model we report. So a change to a model the installed firmware doesn't fit gets a warning.
 static void OnPSPModelChanged(SettingsPageHost *host, int previous) {
@@ -229,11 +225,15 @@ static void BuildPSPSettingsPage(SettingsPage *page) {
 	// How much of PPSSPP looks like the PSP's own system software. The firmware styles take the art
 	// from an installed firmware dump, so they're greyed out without one. (The UI sound theme is on
 	// the audio page.)
-	page->Setting(&g_Config.iHomeScreenStyle).EnabledFunc([] {
-		return ImposeHomeScreen::FirmwareArtAvailable();
+	// Checked here and not in EnabledFunc, which runs every frame: these look for files, which is slow
+	// on Android when the memstick is a content URI.
+	const bool firmwareArtAvailable = ImposeHomeScreen::FirmwareArtAvailable();
+	const bool gameBootAvailable = GameBootAnimation::Available();
+	page->Setting(&g_Config.iHomeScreenStyle).EnabledFunc([firmwareArtAvailable] {
+		return firmwareArtAvailable;
 	});
-	page->Setting(&g_Config.bGameBootAnimation).EnabledFunc([] {
-		return GameBootAnimation::Available();
+	page->Setting(&g_Config.bGameBootAnimation).EnabledFunc([gameBootAvailable] {
+		return gameBootAvailable;
 	});
 }
 
@@ -253,9 +253,6 @@ void BuildSystemSettings(SettingsPage *page, SystemPageState *state) {
 
 	page->Setting(&g_Config.bForceLagSync).Disabled(&g_Config.bAutoFrameSkip).Hint({I18NCat::SYSTEM, "LowLatencyCPUTiming Tip", "Runs emulation in step with real time instead of a frame at a time, for less audio, input and network delay. Uses a little more CPU, and goes back to normal timing when the device is too busy. Previously called \"Force real clock sync\"."});
 	page->Setting(&g_Config.iLockedCPUSpeed).Hint({I18NCat::SYSTEM, "SystemClockSpeed Tip", "Changing the clock speed can affect performance and stability"});
-	page->Setting(&g_Config.bFastMemory).OnChange([](UI::EventParams &e) {
-		OnJitAffectingSetting();
-	});
 	page->Setting(&g_Config.bIgnoreBadMemAccess);
 	if (System_GetPropertyBool(SYSPROP_ENOUGH_RAM_FOR_FULL_ISO)) {
 		page->Setting(&g_Config.bCacheFullIsoInRam).EnabledFunc([] {

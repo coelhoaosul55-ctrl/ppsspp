@@ -130,6 +130,10 @@ public:
 	int GetStack(int index, u32 stackPtr);
 	virtual bool GetMatrix24(GEMatrixType type, u32_le *result, u32 cmdbits);
 	virtual void ResetMatrices();
+	// Whether matrixVisible follows every matrix load. Only the software renderer's does; the others read
+	// gstate's matrices directly.
+	virtual bool TracksVisibleMatrices() const { return false; }
+	void CopyMatricesToVisible();
 	virtual void DoState(PointerWrap &p);
 	// Finishes drawing still queued for PSP memory (the software renderer can hold some past a stall).
 	virtual void FlushPendingDrawing() {}
@@ -145,6 +149,8 @@ public:
 	// Returns true if we should split the call across GE execution.
 	// For example, a debugger is active.
 	bool ShouldSplitOverGe() const;
+	// ProcessDLQueue() returned DebugBreak, and the list hasn't been resumed yet.
+	bool IsStoppedAtDebugBreak() const { return resumingFromDebugBreak_; }
 
 	virtual uint32_t SetAddrTranslation(uint32_t value);
 	uint32_t GetAddrTranslation();
@@ -248,7 +254,7 @@ public:
 		return videos_;
 	}
 
-	virtual void Flush();
+	void Flush();
 
 #ifdef USE_CRT_DBG
 #undef new

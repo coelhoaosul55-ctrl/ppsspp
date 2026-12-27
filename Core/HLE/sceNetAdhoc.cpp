@@ -42,6 +42,7 @@
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/TimeUtil.h"
 #include "Common/Net/HTTPRequest.h"
+#include "Common/Net/HTTPClient.h"
 
 #include "Core/MIPS/MIPSCodeUtils.h"
 #include "Core/Util/PortManager.h"
@@ -61,6 +62,7 @@
 #include "Core/HLE/sceKernelModule.h"
 #include "Core/HLE/sceKernelInterrupt.h"
 #include "Core/HLE/sceNetAdhoc.h"
+#include "Core/HLE/sceNetAdhocMatching.h"
 #include "Core/HLE/AdhocTransport.h"
 #include "Core/HLE/sceNet.h"
 #include "Core/HLE/proAdhocServer.h"
@@ -197,6 +199,11 @@ static bool ParseServerListEntriesJSON(std::string_view json) {
 	const JsonGet root = reader.root();
 
 	const JsonNode *servers = root.getArray("servers");
+	if (!servers) {
+		// Like an error object from the report server.
+		ERROR_LOG(Log::IO, "No servers in the adhoc server list JSON");
+		return false;
+	}
 
 	std::vector<AdhocServerListEntry> newList;
 
@@ -223,6 +230,23 @@ static bool ParseServerListEntriesJSON(std::string_view json) {
 		}
 		entry.statusXmlUrl = server.getStringOr("status_xml", "");
 		entry.statusWebUrl = server.getStringOr("status_web", "");
+
+		const JsonGet monitor = server.getDict("monitor");
+		if (monitor) {
+			const std::string_view status = monitor.getStringOr("status", "");
+			if (status == "up") {
+				entry.status = AdhocServerStatus::Up;
+			} else if (status == "partial") {
+				entry.status = AdhocServerStatus::Partial;
+			} else if (status == "down") {
+				entry.status = AdhocServerStatus::Down;
+			}
+			// Null fields aren't numbers, so they get the defaults.
+			entry.players = monitor.getInt("players", -1);
+			entry.uptime24h = (float)monitor.getFloat("uptime_24h", -1.0);
+			entry.uptime7d = (float)monitor.getFloat("uptime_7d", -1.0);
+			entry.lastUp = monitor.getStringOr("last_up", "");
+		}
 
 		if (entry.host.empty()) {
 			// Skipping invalid entry.
@@ -253,6 +277,37 @@ static void LoadFallbackServerList() {
 	g_serverListLoaded = true;
 }
 
+// The report server's list is https only (plain http gets redirected), so without https, use the
+// static list, which has the same servers without the monitor data.
+static std::string GetServerListUrl() {
+	const std::string &url = g_Config.sAdhocServerListUrl;
+	if (url == Config::ADHOC_SERVER_LIST_URL && !System_GetPropertyBool(SYSPROP_SUPPORTS_HTTPS)) {
+		return Config::ADHOC_SERVER_LIST_URL_STATIC;
+	}
+	return http::RemoveHttpsIfNeeded(url);
+}
+
+// If the download fails, or doesn't parse, tries the static list, then the one in assets.
+static void DownloadServerList(const std::string &url) {
+	const bool lastTry = url == Config::ADHOC_SERVER_LIST_URL_STATIC;
+	g_DownloadManager.StartDownload(url, Path(), http::RequestFlags::Cached15Min, nullptr, "adhoc-servers", [url, lastTry](http::Request &request) {
+		if (!request.Failed()) {
+			std::string json;
+			request.buffer().TakeAll(&json);
+			if (ParseServerListEntriesJSON(std::string_view(json.data(), json.size()))) {
+				INFO_LOG(Log::sceNet, "Successfully downloaded adhoc server list from %s", url.c_str());
+				return;
+			}
+		}
+		ERROR_LOG(Log::sceNet, "Failed to download adhoc server list from %s, falling back.", url.c_str());
+		if (lastTry) {
+			LoadFallbackServerList();
+		} else {
+			DownloadServerList(Config::ADHOC_SERVER_LIST_URL_STATIC);
+		}
+	});
+}
+
 void AdhocLoadServerList(AdhocLoadListMode loadMode) {
 	if (loadMode == AdhocLoadListMode::CacheOnlySync) {
 		std::lock_guard<std::mutex> guard(g_proAdhocServerListMutex);
@@ -265,36 +320,22 @@ void AdhocLoadServerList(AdhocLoadListMode loadMode) {
 	// There's currently no file:// support, as far as I remember.
 
 	if (startsWith(g_Config.sAdhocServerListUrl, "http")) {
+		const std::string url = GetServerListUrl();
 		if (loadMode == AdhocLoadListMode::CacheOnlySync) {
-			std::string json;
-			if (g_DownloadManager.ReadFileFromCache(g_Config.sAdhocServerListUrl, &json)) {
-				if (ParseServerListEntriesJSON(std::string_view(json.data(), json.size()))) {
+			// The static list's cache is from a time the other one failed.
+			for (const std::string &cachedUrl : { url, std::string(Config::ADHOC_SERVER_LIST_URL_STATIC) }) {
+				std::string json;
+				if (g_DownloadManager.ReadFileFromCache(cachedUrl, &json) && ParseServerListEntriesJSON(std::string_view(json.data(), json.size()))) {
 					g_serverListLoaded = true;
 					return;
 				}
 			}
-			INFO_LOG(Log::sceNet, "Failed to load cached adhoc server list %s from cache, falling back.", g_Config.sAdhocServerListUrl.c_str());
+			INFO_LOG(Log::sceNet, "Failed to load cached adhoc server list %s from cache, falling back.", url.c_str());
 			LoadFallbackServerList();
 			return;
 		}
 
-		// Download the list.
-		auto dl = g_DownloadManager.StartDownload(g_Config.sAdhocServerListUrl, Path(), http::RequestFlags::Cached24H, nullptr, "adhoc-servers", [url = g_Config.sAdhocServerListUrl](http::Request &request) {
-			if (request.Failed()) {
-				ERROR_LOG(Log::sceNet, "Failed to download adhoc server list from %s, falling back.", url.c_str());
-				LoadFallbackServerList();
-				return;
-			}
-
-			INFO_LOG(Log::sceNet, "Successfully downloaded adhoc server list from %s", url.c_str());
-
-			std::string json;
-			request.buffer().TakeAll(&json);
-			if (!ParseServerListEntriesJSON(std::string_view(json.data(), json.size()))) {
-				LoadFallbackServerList();
-				return;
-			}
-		});
+		DownloadServerList(url);
 		g_serverListLoaded = true;
 	} else if (!g_Config.sAdhocServerListUrl.empty()) {
 		// Try to read local file.
@@ -390,6 +431,23 @@ void ZeroNetAdhocMatchingThreads();
 void DoNetAdhocMatchingPollEvent(PointerWrap &p, bool saved);
 
 bool __NetAdhocConnected() {
+	if (!netAdhocInited || !netAdhocctlInited) {
+		return false;
+	}
+	if (adhocctlState == ADHOCCTL_STATE_CONNECTED || adhocctlState == ADHOCCTL_STATE_GAMEMODE) {
+		return true;
+	}
+	// Also while scanning, and while a Connect, Create or Disconnect waits for its event. Ad hoc timeouts
+	// count emulated time, so fast-forwarding through a join over an internet server (which answers in
+	// real time) can run them out. Only while the server is there or being logged in to, though: with no
+	// server, nothing answers, and Colin McRae Rally 2005 Plus keeps a join to its lobby pending during races.
+	if (adhocctlState == ADHOCCTL_STATE_DISCONNECTED && !isAdhocctlBusy) {
+		return false;
+	}
+	return g_adhocServerConnected || isAdhocctlNeedLogin;
+}
+
+bool __NetAdhocInGroup() {
 	return netAdhocInited && netAdhocctlInited && (adhocctlState == ADHOCCTL_STATE_CONNECTED || adhocctlState == ADHOCCTL_STATE_GAMEMODE);
 }
 
@@ -427,6 +485,21 @@ static bool pdpDatagramWaiting(int id);
 static void pdpFillQueues();
 static void pdpDropQueue(const AdhocSocket *sock);
 
+// Resumes the thread only if it's still blocked in a game mode call. By the time the scheduler gets
+// to it, the thread may be in some other wait: right after ExitGameMode, Star Wars: The Force
+// Unleashed's host waits for its sound thread to end, and woken from that early, it hangs.
+static void ResumeGameModeWait(SceUID threadID, bool useWaitValue, u32 result) {
+	u32 error;
+	if (__KernelGetWaitID(threadID, WAITTYPE_NET, error) != GAMEMODE_WAITID || error != 0) {
+		return;
+	}
+	if (useWaitValue) {
+		result = __KernelGetWaitValue(threadID, error);
+	}
+	DEBUG_LOG(Log::sceNet, "GameMode: Resuming Thread %d (Result = %08x)", threadID, result);
+	__KernelResumeThreadFromWait(threadID, result);
+}
+
 static void __GameModeNotify(u64 userdata, int cyclesLate) {
 	SceUID threadID = userdata >> 32;
 	u32 error;
@@ -442,7 +515,7 @@ static void __GameModeNotify(u64 userdata, int cyclesLate) {
 
 				if ((gameModeSocket = sceNetAdhocPdpCreate(currentMIPS, (const char*)&masterGameModeArea.mac, ADHOC_GAMEMODE_PORT, gameModeBuffSize, 0)) < 0) {
 					ERROR_LOG(Log::sceNet, "GameMode: Failed to create socket (Error %08x)", gameModeSocket);
-					__KernelResumeThreadFromWait(threadID, gameModeSocket);
+					ResumeGameModeWait(threadID, false, gameModeSocket);
 					return;
 				}
 				else
@@ -456,10 +529,7 @@ static void __GameModeNotify(u64 userdata, int cyclesLate) {
 			auto sock = adhocSockets[gameModeSocket - 1];
 			if (!sock) {
 				WARN_LOG(Log::sceNet, "GameMode: Socket (%d) got deleted", gameModeSocket);
-				u32 waitVal = __KernelGetWaitValue(threadID, error);
-				if (error == 0) {
-					__KernelResumeThreadFromWait(threadID, waitVal);
-				}
+				ResumeGameModeWait(threadID, true, 0);
 				return;
 			}
 
@@ -543,7 +613,7 @@ static void __GameModeNotify(u64 userdata, int cyclesLate) {
 				SceNetEtherAddr sendermac;
 				s32_le senderport = ADHOC_GAMEMODE_PORT;
 				s32_le bufsz = gameModeBuffSize;
-				int ret = sceNetAdhocPdpRecv(currentMIPS, gameModeSocket, &sendermac, &senderport, gameModeBuffer, &bufsz, 0, ADHOC_F_NONBLOCK);
+				int ret = hleCall(sceNetAdhoc, int, sceNetAdhocPdpRecv, currentMIPS, gameModeSocket, &sendermac, &senderport, gameModeBuffer, &bufsz, 0, ADHOC_F_NONBLOCK);
 				if (ret < 0 || bufsz <= 0) {
 					break;
 				}
@@ -581,11 +651,7 @@ static void __GameModeNotify(u64 userdata, int cyclesLate) {
 		return;
 	}
 	INFO_LOG(Log::sceNet, "GameMode Scheduler (%d, %d) has ended", gameModeSocket, gameModeBuffSize);
-	u32 waitVal = __KernelGetWaitValue(threadID, error);
-	if (error == 0) {
-		DEBUG_LOG(Log::sceNet, "GameMode: Resuming Thread %d after Master Deleted (Result = %08x)", threadID, waitVal);
-		__KernelResumeThreadFromWait(threadID, waitVal);
-	}
+	ResumeGameModeWait(threadID, true, 0);
 }
 
 // How often the adhocctl client looks at what the Adhoc Server sent, in emulated time.
@@ -920,16 +986,49 @@ static u32 ptpUndeliveredNow(const AdhocSocket *sock) {
 	return (u32)std::min<u64>(sock->ptpUndelivered, ((sock->ptpDeliveredAt - now) * 5 + 11) / 12);
 }
 
-// Whether a send of len bytes has to wait for in-flight data to drain. With 8192 bytes in flight in an
-// 8 KB buffer, a non-blocking send of 16 more returns WOULD_BLOCK and poll leaves out SEND for 10-21 ms,
-// which is about when half the buffer has drained; with 4096 in flight neither happens (pspautotests
-// net/adhoc/pair/ptpsendready). A send larger than the whole buffer isn't held back.
-static bool ptpSendMustWait(const AdhocSocket *sock, int len) {
-	u32 bufSize = sock->buffer_size;
-	if (len <= 0 || (u32)len > bufSize) {
-		return false;
+// Room left in the send buffer. With 8192 bytes in flight in an 8 KB buffer, a non-blocking send of 16
+// more returns WOULD_BLOCK and poll leaves out SEND for 10-21 ms, which is about when half the buffer has
+// drained; with 4096 in flight neither happens (pspautotests net/adhoc/pair/ptpsendready).
+// A buffer size of 0 leaves no room at all: every send returns WOULD_BLOCK or TIMEOUT with nothing sent
+// (pspautotests net/adhoc/pair/ptpsendlen).
+static u32 ptpSendRoom(const AdhocSocket *sock) {
+	if (sock->ptpNoSendBuffer) {
+		return 0;
 	}
-	return (u32)len > bufSize - std::min(bufSize, ptpUndeliveredNow(sock));
+	return sock->buffer_size - std::min(sock->buffer_size, ptpUndeliveredNow(sock));
+}
+
+// Sends the total bytes at data, from *sent on, and adds what went to *sent. Returns 0 once all of it has
+// gone, WOULD_BLOCK when it has to wait, or the error that stopped it. A send that doesn't fit the room
+// left waits whole, and one bigger than the whole buffer isn't held back. (A PSP queues what fits, and
+// takes exactly 8192 bytes of a 20000-byte send into an empty 8 KB buffer: pspautotests
+// net/adhoc/pair/ptpsendlen. Not modelled yet, as it makes partial sends far more common than on a PSP,
+// where room frees up a segment at a time.) Once part of it has gone (the host socket or the relay took
+// less), the rest follows as soon as the transport takes it.
+static int ptpQueueSend(int id, AdhocSocket *sock, const char *data, int total, int *sent) {
+	if (*sent == 0) {
+		if (sock->ptpNoSendBuffer) {
+			return SCE_NET_ADHOC_ERROR_WOULD_BLOCK;
+		}
+		if ((u32)total <= sock->buffer_size && (u32)total > ptpSendRoom(sock)) {
+			return SCE_NET_ADHOC_ERROR_WOULD_BLOCK;
+		}
+	}
+	while (*sent < total) {
+		int len = total - *sent;
+		int result = Transport().PtpSend(id, data + *sent, &len, 0, 1);
+		if (result != 0) {
+			return result;
+		}
+		if (len <= 0 || len > total - *sent) {
+			return SCE_NET_ADHOC_ERROR_WOULD_BLOCK;
+		}
+		*sent += len;
+		if (sock->data.ptp.state == ADHOC_PTP_STATE_SYN_SENT) {
+			ptpSetEstablished(sock);
+		}
+	}
+	return 0;
 }
 
 static bool ptpSendReady(const AdhocSocket *sock) {
@@ -949,6 +1048,9 @@ struct PdpDatagram {
 struct PdpQueue {
 	std::deque<PdpDatagram> datagrams;
 	u32 bytes = 0;
+	// From peers that aren't in the peer list yet, see pdpSenderNotListedYet().
+	std::deque<PdpDatagram> held;
+	u32 heldBytes = 0;
 };
 
 static std::map<const AdhocSocket *, PdpQueue> pdpQueues;
@@ -974,13 +1076,61 @@ static void pdpQueueDatagram(AdhocSocket *sock, const SceNetEtherAddr &mac, uint
 	queue.bytes += (u32)len;
 }
 
+// Nothing arrives from a console that has joined the group but isn't in the peer list yet (pspautotests
+// net/adhoc/pair/joindata). The first datagram comes a few ms after it shows up there (4-7 ms on the
+// joiner and about 20 on the host, with the test's SHOW_TIMES), so a game that looks at the peer list and
+// then reads never has data from someone not in it. Kurohyou 2 leaves a room whose host sends to it while
+// not in its list.
+//
+// On a PSP what was sent before is lost, but there both consoles list each other at about the same time,
+// so little is sent that early. Here each side starts the 1.23 s to the listing when its own server says
+// the other joined, and an older PPSSPP lists a newcomer at once and starts sending. Over the internet
+// those can be far apart, and dropping what comes in between can lose a game's handshake, matching's
+// included. So it's held back instead, and delivered once the sender is listed.
+static const u64 PDP_AFTER_LISTED_US = 4000;
+
+static bool pdpSenderNotListedYet(const SceNetEtherAddr &mac) {
+	std::lock_guard<std::recursive_mutex> guard(peerlock);
+	SceNetAdhocctlPeerInfo *peer = findFriend((SceNetEtherAddr *)&mac);
+	return peer != NULL && peer->last_recv != 0 && CoreTiming::GetGlobalTimeUsScaled() < peer->visible_at + PDP_AFTER_LISTED_US;
+}
+
 static void pdpFillQueue(int id) {
 	AdhocSocket *sock = adhocSockets[id - 1];
 	SceNetEtherAddr mac;
 	uint16_t port;
 	std::vector<u8> data;
+	bool gameMode = sock->data.pdp.lport == ADHOC_GAMEMODE_PORT;
+	PdpQueue &queue = pdpQueues[sock];
+	// What was held back from a sender that is listed now goes first, in the order it came.
+	int released = 0;
+	for (auto it = queue.held.begin(); it != queue.held.end(); ) {
+		if (pdpSenderNotListedYet(it->mac)) {
+			++it;
+			continue;
+		}
+		PdpDatagram datagram = std::move(*it);
+		queue.heldBytes -= (u32)datagram.data.size();
+		it = queue.held.erase(it);
+		pdpQueueDatagram(sock, datagram.mac, datagram.port, datagram.data.data(), datagram.data.size());
+		released++;
+	}
+	if (released > 0) {
+		INFO_LOG(Log::sceNet, "PDP socket on port %d: delivered %d datagrams held back until their sender was in the peer list", sock->data.pdp.lport, released);
+	}
 	// Bounded, so a flood can't stall the emulator thread here. The rest waits for the next call.
 	for (int i = 0; i < 256 && Transport().PdpTakeDatagram(id, &mac, &port, data); i++) {
+		if (!gameMode && pdpSenderNotListedYet(mac)) {
+			// No more than the socket's buffer would hold.
+			if (queue.heldBytes + data.size() > sock->buffer_size) {
+				VERBOSE_LOG(Log::sceNet, "PDP socket on port %d: datagram from %s dropped, not in the peer list yet and too much held", sock->data.pdp.lport, mac2str(&mac).c_str());
+				continue;
+			}
+			VERBOSE_LOG(Log::sceNet, "PDP socket on port %d: datagram from %s held, not in the peer list yet", sock->data.pdp.lport, mac2str(&mac).c_str());
+			queue.held.push_back({ mac, port, data });
+			queue.heldBytes += (u32)data.size();
+			continue;
+		}
 		pdpQueueDatagram(sock, mac, port, data.data(), data.size());
 	}
 }
@@ -1042,7 +1192,8 @@ static int pdpTakeFromQueue(AdhocSocket *sock, SceNetEtherAddr *saddr, uint16_t 
 
 	peerlock.lock();
 	SceNetAdhocctlPeerInfo *peer = findFriend(saddr);
-	if (peer != NULL) {
+	// Reading what a peer sent before it left doesn't bring it back (pspautotests net/adhoc/pair/leftdata).
+	if (peer != NULL && peer->last_recv != 0) {
 		peer->last_recv = CoreTiming::GetGlobalTimeUsScaled();
 	}
 	peerlock.unlock();
@@ -1130,7 +1281,7 @@ int DoBlockingPdpSend(AdhocSocketRequest& req, s64& result, AdhocSendTargets& ta
 	return 0;
 }
 
-int DoBlockingPtpSend(AdhocSocketRequest& req, s64& result) {
+static int DoBlockingPtpSendStep(AdhocSocketRequest& req, s64& result) {
 	auto sock = adhocSockets[req.id - 1];
 	if (!sock) {
 		result = SCE_NET_ADHOC_ERROR_SOCKET_DELETED;
@@ -1141,15 +1292,26 @@ int DoBlockingPtpSend(AdhocSocketRequest& req, s64& result) {
 		sock->alerted_flags |= ADHOC_F_ALERTSEND;
 		return 0;
 	}
-	if (req.length && ptpSendMustWait(sock, *req.length)) {
+	int queued = ptpQueueSend(req.id, sock, (const char *)req.buffer, *req.length, &req.sent);
+	if (queued == SCE_NET_ADHOC_ERROR_WOULD_BLOCK) {
 		u64 now = CoreTiming::GetGlobalTimeUs();
 		if (req.timeout == 0 || now - req.startTime <= req.timeout) {
 			return -1;
 		}
-		result = SCE_NET_ADHOC_ERROR_TIMEOUT;
-		return 0;
+		queued = SCE_NET_ADHOC_ERROR_TIMEOUT;
 	}
-	return Transport().DoBlockingPtpSend(req, result);
+	result = queued;
+	return 0;
+}
+
+// While it waits, *req.length holds the size of the whole send.
+int DoBlockingPtpSend(AdhocSocketRequest& req, s64& result) {
+	int again = DoBlockingPtpSendStep(req, result);
+	// A send that ends in an error says how much of it was queued, as in sceNetAdhocPtpSend.
+	if (again == 0 && (s32)result < 0) {
+		*req.length = req.sent;
+	}
+	return again;
 }
 
 int DoBlockingPtpRecv(AdhocSocketRequest& req, s64& result) {
@@ -1400,6 +1562,7 @@ static void __AdhocSocketNotify(u64 userdata, int cyclesLate) {
 
 	case PTP_SEND:
 		if (DoBlockingPtpSend(req, result)) {
+			adhocSocketRequests[userdata].sent = req.sent;
 			// Try again in another 0.5ms until data available or timedout.
 			CoreTiming::ScheduleEvent(usToCycles(delayUS) - cyclesLate, adhocSocketNotifyEvent, userdata);
 			return;
@@ -1872,6 +2035,12 @@ u32 sceNetAdhocInit(MIPSState *mips) {
 			g_OSD.Show(OSDType::MESSAGE_WARNING, n->T("Built-in adhoc server does not currently support UDP"), 20.0f, "udp built-in server warning");
 		}
 
+		// Extra instances use a MAC made from their instance number instead (see getLocalMac).
+		if (PPSSPP_ID <= 1 && !IsUsableMAC(g_Config.sMACAddress)) {
+			WARN_LOG(Log::sceNet, "MAC address %s can't be used for ad hoc (group bit set, zero or malformed)", g_Config.sMACAddress.c_str());
+			g_OSD.Show(OSDType::MESSAGE_WARNING, n->T("InvalidMacAddress", "Other players can't connect to this MAC address. Generate a new one in Networking settings."), 20.0f, "invalid mac warning");
+		}
+
 		if (g_Config.bEnableWlan) {
 			std::string_view modeStr = serverHasRelay ? n->T("Relay server mode") : n->T("P2P mode");
 			g_OSD.Show(OSDType::MESSAGE_INFO, ApplySafeSubstitutions("%1: %2", n->T("Ad Hoc multiplayer"), modeStr), 0.0f, "adhoc started");
@@ -2230,7 +2399,7 @@ int sceNetAdhocPdpSend(MIPSState *mips, int id, const char *mac, u32 port, void 
 								if (isLocalMac(daddr)) {
 									hleEatMicro(AdhocPdpSendUs(len));
 									pdpDeliverLocally(pdpsocket.lport, dport, data, len);
-									return 0;
+									return hleNoLog(0);
 								}
 								// Fill in Target Structure
 								struct sockaddr_in target {};
@@ -2279,7 +2448,7 @@ int sceNetAdhocPdpSend(MIPSState *mips, int id, const char *mac, u32 port, void 
 										DEBUG_LOG(Log::sceNet, "sceNetAdhocPdpSend[%i:%u]: Sent %u bytes to %s:%u\n", id, getLocalPort(pdpsocket.id), sent, ip2str(target.sin_addr).c_str(), ntohs(target.sin_port));
 
 										// Success
-										return 0; // 0, not the length, as on the PSP (pspautotests net/adhoc/pdp). MotorStorm resends otherwise.
+										return hleNoLog(0); // 0, not the length, as on the PSP (pspautotests net/adhoc/pdp). MotorStorm resends otherwise.
 									}
 
 									// Non-Blocking
@@ -2291,7 +2460,7 @@ int sceNetAdhocPdpSend(MIPSState *mips, int id, const char *mac, u32 port, void 
 								}
 								VERBOSE_LOG(Log::sceNet, "sceNetAdhocPdpSend[%i:%u]: Unknown Target Peer %s:%u (nobody there)\n", id, getLocalPort(pdpsocket.id), mac2str(daddr).c_str(), ntohs(target.sin_port));
 								hleEatMicro(AdhocPdpSendUs(len));
-								return 0; // The PSP sends it into the air and returns 0 (pspautotests net/adhoc/pdp).
+								return hleNoLog(0); // The PSP sends it into the air and returns 0 (pspautotests net/adhoc/pdp).
 							}
 
 							// Broadcast Target
@@ -2371,7 +2540,7 @@ int sceNetAdhocPdpSend(MIPSState *mips, int id, const char *mac, u32 port, void 
 
 								hleEatMicro(AdhocPdpSendUs(len));
 								// Success, Broadcast never fails!
-								return 0; // len;
+								return hleNoLog(0); // len;
 							}
 						}
 
@@ -2528,10 +2697,8 @@ int NetAdhoc_SetSocketAlert(int id, s32_le flag) {
 	return 0;
 }
 
-// Flags seems to be bitmasks of ADHOC_F_ALERT... (need more games to test this)
+// Flags are bitmasks of ADHOC_F_ALERT... (pspautotests net/adhoc/alerts and edges).
 int sceNetAdhocSetSocketAlert(MIPSState *mips, int id, int flag) {
- 	WARN_LOG_REPORT_ONCE(sceNetAdhocSetSocketAlert, Log::sceNet, "UNTESTED sceNetAdhocSetSocketAlert(%d, %08x) at %08x", id, flag, mips->pc);
-
 	int retval = NetAdhoc_SetSocketAlert(id, flag);
 	return hleDelayResult(hleLogDebug(Log::sceNet, retval), "set socket alert delay", 1000);
 }
@@ -3496,7 +3663,7 @@ static int sceNetAdhocctlJoinEnterGameMode(MIPSState *mips, const char * group_n
 	char grpName[ADHOCCTL_GROUPNAME_LEN + 1] = { 0 };
 	if (group_name)
 		memcpy(grpName, group_name, ADHOCCTL_GROUPNAME_LEN); // For logging purpose, must not be truncated
-	WARN_LOG_REPORT_ONCE(sceNetAdhocctlJoinEnterGameMode, Log::sceNet, "UNTESTED sceNetAdhocctlJoinEnterGameMode(%s, %s, %i, %i) at %08x", grpName, mac2str((SceNetEtherAddr*)hostMac).c_str(), timeout, flag, mips->pc);
+	INFO_LOG(Log::sceNet, "sceNetAdhocctlJoinEnterGameMode(%s, %s, %i, %i) at %08x", grpName, mac2str((SceNetEtherAddr*)hostMac).c_str(), timeout, flag, mips->pc);
 
 	if (!netAdhocctlInited)
 		return hleLogError(Log::sceNet, SCE_NET_ADHOCCTL_ERROR_NOT_INITIALIZED, "not initialized");
@@ -3545,6 +3712,28 @@ int sceNetAdhocctlCreateEnterGameModeMin(MIPSState *mips, const char *group_name
 		return hleLogError(Log::sceNet, SCE_NET_ADHOCCTL_ERROR_INVALID_ARG, "bad minimum");
 	}
 	return hleLogDebug(Log::sceNet, NetAdhocctl_CreateEnterGameMode(group_name, game_type, num_members, membersAddr, timeout, flag));
+}
+
+NetAdhocReportState NetAdhoc_GetReportState() {
+	NetAdhocReportState state{};
+	state.inited = netAdhocInited;
+	state.ctlInited = netAdhocctlInited;
+	state.matchingInited = netAdhocMatchingInited;
+	state.gameMode = netAdhocGameModeEntered;
+	state.ctlState = adhocctlState;
+	state.relay = serverHasRelay && !relayDisabled;
+	for (int i = 0; i < MAX_SOCKET; i++) {
+		const AdhocSocket *sock = adhocSockets[i];
+		if (!sock) {
+			continue;
+		}
+		if (sock->type == SOCK_PDP) {
+			state.pdpSockets++;
+		} else if (sock->type == SOCK_PTP) {
+			state.ptpSockets++;
+		}
+	}
+	return state;
 }
 
 // Leaves adhocctl, the group and matching running: a PSP stays in its group through sceNetAdhocTerm
@@ -3910,6 +4099,8 @@ static int sceNetAdhocPtpOpen(MIPSState *mips, const char *srcmac, int sport, co
 		return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_INVALID_PORT, "invalid port");
 	}
 	// A PSP takes a buffer size of 0 or -1 (pspautotests net/adhoc/ptp, edges); give the host one segment's worth.
+	// A size of 0 still means no send ever fits (pspautotests net/adhoc/pair/ptpsendlen).
+	const int requestedBufsize = bufsize;
 	if (bufsize <= 0) {
 		bufsize = PSP_ADHOC_PTP_MSS;
 	}
@@ -3937,7 +4128,11 @@ static int sceNetAdhocPtpOpen(MIPSState *mips, const char *srcmac, int sport, co
 
 			// Valid Arguments
 			if (bufsize > 0 && rexmt_int >= 0 && rexmt_cnt >= 0) {
-				return Transport().PtpOpen(saddr, sport, daddr, dport, bufsize, rexmt_int, rexmt_cnt, flag);
+				int result = Transport().PtpOpen(saddr, sport, daddr, dport, bufsize, rexmt_int, rexmt_cnt, flag);
+				if (result > 0 && requestedBufsize == 0) {
+					adhocSockets[result - 1]->ptpNoSendBuffer = true;
+				}
+				return result;
 			}
 
 			// Invalid Arguments
@@ -4014,6 +4209,7 @@ int AcceptPtpSocket(int ptpId, int newsocket, sockaddr_in& peeraddr, SceNetEther
 
 					// Set Default Buffer Size or inherit the size?
 					internal->buffer_size = socket->buffer_size;
+					internal->ptpNoSendBuffer = socket->ptpNoSendBuffer;
 					setSockBufferSize(newsocket, SO_SNDBUF, internal->buffer_size*5); //PSP_ADHOC_PTP_MSS
 					setSockBufferSize(newsocket, SO_RCVBUF, internal->buffer_size*10); //PSP_ADHOC_PTP_MSS*10
 
@@ -4183,6 +4379,10 @@ int NetAdhocPtp_Connect(int id, int timeout, int flag, bool allowForcedConnect) 
 					// Some games (ie. PSP2) might try to talk to it's self, not sure if they talked through WAN or LAN when using public Adhoc Server tho
 					sin.sin_port = htons(ptpsocket.pport + finalPortOffset);
 
+					// TODO: A PSP's connection to a peer that has joined but isn't in the peer list yet only comes
+					// up at the first retransmit (rexmt_int after the connect, and so on) after the peer is
+					// listed, without another PtpConnect call (pspautotests net/adhoc/pair/joinptp, in
+					// tests_next). Ours comes up at once. PDP holds its data back, see pdpSenderNotListedYet().
 					// Connect Socket to Peer
 					// NOTE: Based on what i read at stackoverflow, The First Non-blocking POSIX connect will always returns EAGAIN/EWOULDBLOCK because it returns without waiting for ACK/handshake, But GvG Next Plus is treating non-blocking PtpConnect just like blocking connect, May be on a real PSP the first non-blocking sceNetAdhocPtpConnect can be successfull?
 					int errorcode = 0;
@@ -4367,6 +4567,8 @@ static int sceNetAdhocPtpListen(MIPSState *mips, const char *srcmac, int sport, 
 		return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_INVALID_ADDR, "invalid address");
 	}
 	// A PSP takes a buffer size of 0 or -1 (pspautotests net/adhoc/ptp, edges); give the host one segment's worth.
+	// A size of 0 still means no send ever fits (pspautotests net/adhoc/pair/ptpsendlen).
+	const int requestedBufsize = bufsize;
 	if (bufsize <= 0) {
 		bufsize = PSP_ADHOC_PTP_MSS;
 	}
@@ -4400,7 +4602,11 @@ static int sceNetAdhocPtpListen(MIPSState *mips, const char *srcmac, int sport, 
 			// Valid Arguments
 			if (bufsize > 0 && rexmt_int >= 0 && rexmt_cnt >= 0 && backlog >= 0)
 			{
-				return Transport().PtpListen(saddr, sport, bufsize, rexmt_int, rexmt_cnt, backlog, isClient, flag);
+				int result = Transport().PtpListen(saddr, sport, bufsize, rexmt_int, rexmt_cnt, backlog, isClient, flag);
+				if (result > 0 && requestedBufsize == 0) {
+					adhocSockets[result - 1]->ptpNoSendBuffer = true;
+				}
+				return result;
 			}
 
 			// Invalid Arguments
@@ -4457,29 +4663,48 @@ static int sceNetAdhocPtpSend(MIPSState *mips, int id, u32 dataAddr, u32 dataSiz
 					//if (flag) timeout = 0; // JPCSP seems to always Send PTP as blocking, also a possibility to send to multiple destination?
 
 
+					// From here on *len says how much was sent, whatever the result: WOULD_BLOCK and
+					// TIMEOUT come with what went, DISCONNECTED with 0 (pspautotests
+					// net/adhoc/pair/ptpsendlen). Phantasy Star Portable 2 Infinity adds it to what it
+					// has sent on those, so it mustn't count what wasn't.
 					if (socket->flags & ADHOC_F_ALERTSEND) {
 						socket->alerted_flags |= ADHOC_F_ALERTSEND;
-
+						*len = 0;
 						return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_SOCKET_ALERTED, "socket alerted");
 					}
 
-					if (ptpsocket.state == ADHOC_PTP_STATE_ESTABLISHED && ptpSendMustWait(socket, *len)) {
-						if (flag) {
-							return hleLogVerbose(Log::sceNet, SCE_NET_ADHOC_ERROR_WOULD_BLOCK, "send buffer full");
-						}
+					const int total = *len;
+					int sent = 0;
+					int result = ptpQueueSend(id, socket, data, total, &sent);
+					if (result == SCE_NET_ADHOC_ERROR_WOULD_BLOCK && !flag) {
 						u64 threadSocketId = ((u64)__KernelGetCurThread()) << 32 | ptpsocket.id;
-						return WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (void *)data, len, timeout, nullptr, nullptr, "ptp send");
+						result = WaitBlockingAdhocSocket(threadSocketId, PTP_SEND, id, (void *)data, len, timeout, nullptr, nullptr, "ptp send");
+						auto request = adhocSocketRequests.find(threadSocketId);
+						if (request != adhocSocketRequests.end()) {
+							request->second.sent = sent;
+							return result;
+						}
 					}
-					return Transport().PtpSend(id, data, len, timeout, flag);
+					*len = result == 0 ? total : sent;
+					if (result == SCE_NET_ADHOC_ERROR_WOULD_BLOCK) {
+						return hleLogVerbose(Log::sceNet, result, "send buffer full, queued %d of %d", sent, total);
+					}
+					if (result != 0) {
+						return hleLogError(Log::sceNet, result, "queued %d of %d", sent, total);
+					}
+					return hleLogDebug(Log::sceNet, 0, "queued %d", total);
 				}
 
 				// Invalid Arguments
 				return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_INVALID_ARG, "invalid arg");
 			}
 
-			// A connection whose peer has gone stays DISCONNECTED (pspautotests net/adhoc/ptp).
-			if (ptpsocket.state == ADHOC_PTP_STATE_CLOSED && socket->attemptCount > 0)
+			// A connection whose peer has gone stays DISCONNECTED (pspautotests net/adhoc/ptp), and
+			// sent nothing (pspautotests net/adhoc/pair/ptpsendlen).
+			if (ptpsocket.state == ADHOC_PTP_STATE_CLOSED && socket->attemptCount > 0) {
+				*len = 0;
 				return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_DISCONNECTED, "disconnected");
+			}
 
 			// Not Connected
 			return hleLogError(Log::sceNet, SCE_NET_ADHOC_ERROR_NOT_CONNECTED, "not connected");
@@ -4890,7 +5115,6 @@ static int sceNetAdhocGameModeDeleteReplica(MIPSState *mips, int id) {
 }
 
 int sceNetAdhocGetSocketAlert(MIPSState *mips, int id, u32 flagPtr) {
-	WARN_LOG_REPORT_ONCE(sceNetAdhocGetSocketAlert, Log::sceNet, "UNTESTED sceNetAdhocGetSocketAlert(%i, %08x) at %08x", id, flagPtr, mips->pc);
 	if (!Memory::IsValidAddress(flagPtr))
 		return hleLogDebug(Log::sceNet, SCE_NET_ADHOC_ERROR_INVALID_ARG, "invalid arg");
 
@@ -5242,7 +5466,7 @@ static int sceNetAdhocctlGetAddrByName(MIPSState *mips, const char *nickName, u3
 	memcpy(nckName, nickName, ADHOCCTL_NICKNAME_LEN); // Copied to null-terminated var to prevent unexpected behaviour on Logs
 	nckName[ADHOCCTL_NICKNAME_LEN - 1] = 0;
 
-	WARN_LOG_REPORT_ONCE(sceNetAdhocctlGetAddrByName, Log::sceNet, "UNTESTED sceNetAdhocctlGetAddrByName(%s, [%08x]=%d/%zu, %08x) at %08x", nckName, sizeAddr, buflen ? *buflen : -1, sizeof(SceNetAdhocctlPeerInfoEmu), bufAddr, mips->pc);
+	INFO_LOG(Log::sceNet, "sceNetAdhocctlGetAddrByName(%s, [%08x]=%d/%zu, %08x) at %08x", nckName, sizeAddr, buflen ? *buflen : -1, sizeof(SceNetAdhocctlPeerInfoEmu), bufAddr, mips->pc);
 
 	// Library initialized
 	if (netAdhocctlInited)

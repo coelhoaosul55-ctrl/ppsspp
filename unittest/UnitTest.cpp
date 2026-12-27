@@ -97,9 +97,12 @@
 #include "Common/StringUtils.h"
 #include "Core/Config.h"
 #include "Core/ConfigSettings.h"
+#include "Core/ELF/ParamSFO.h"
 #include "Core/HW/StereoResampler.h"
+#include "Core/HW/SasReverb.h"
 #include "Common/Data/Convert/ColorConv.h"
 #include "Common/File/VFS/VFS.h"
+#include "Common/File/VFS/DirectoryReader.h"
 #include "Common/Math/fast/fast_matrix.h"
 #include "Common/Serialize/Serializer.h"
 #include "Common/Serialize/SerializeFuncs.h"
@@ -114,6 +117,7 @@
 #include "Core/Debugger/Breakpoints.h"
 #include "Core/Debugger/SymbolMap.h"
 #include "Common/UI/Context.h"
+#include "Common/UI/IconCache.h"
 #include "Common/UI/Root.h"
 #include "Common/UI/View.h"
 #include "Common/UI/ViewGroup.h"
@@ -130,6 +134,7 @@
 #include "Core/KeyMap.h"
 #include "Core/ControlMapper.h"
 #include "Core/HLE/sceCtrl.h"
+#include "Core/HLE/sceKernelThread.h"
 #include "Core/HLE/sceUsbMic.h"
 #include "Core/Util/MemStick.h"
 #include "Core/Util/StorageTest.h"
@@ -146,6 +151,14 @@
 #include "Common/File/AndroidContentURI.h"
 #include "Common/System/Request.h"
 #include "Common/Render/Text/draw_text.h"
+// On Mac and Windows, USE_SDL3_TTF can be defined but the platform's own drawer is used, and draw_text_sdl.cpp isn't built.
+#if defined(USE_SDL3_TTF) && !PPSSPP_PLATFORM(MAC) && !PPSSPP_PLATFORM(IOS) && !defined(_WIN32)
+#define HAVE_TEXT_DRAWER_SDL
+#include "Common/Render/Text/draw_text_sdl.h"
+#endif
+#if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
+#include "Common/Render/Text/draw_text_win.h"
+#endif
 #include "Common/Net/Resolve.h"
 
 #include "unittest/JitHarness.h"
@@ -422,6 +435,16 @@ bool TestFirmwareVersions() {
 	return true;
 }
 
+bool TestHomebrewFakeID() {
+	ParamSFOData sfo;
+	EXPECT_EQ_STR(sfo.GenerateFakeID(Path("C:/PSP/GAME/SuperHaxagon")), std::string("SUPE01237"));
+	// Booted through the EBOOT.PBP, a homebrew gets its folder's ID.
+	EXPECT_EQ_STR(sfo.GenerateFakeID(Path("C:/PSP/GAME/SuperHaxagon/EBOOT.PBP")), std::string("SUPE01237"));
+	EXPECT_EQ_STR(sfo.GenerateFakeID(Path("C:/PSP/GAME/SuperHaxagon/eboot.pbp")), std::string("SUPE01237"));
+	EXPECT_EQ_STR(sfo.GenerateFakeID(Path("C:/PSP/GAME/cavestory/EBOOT.PBP")), sfo.GenerateFakeID(Path("C:/PSP/GAME/cavestory")));
+	return true;
+}
+
 bool TestParsers() {
 	const char *macstr = "01:02:03:ff:fe:fd";
 	uint8_t mac[6];
@@ -432,6 +455,21 @@ bool TestParsers() {
 	EXPECT_TRUE(mac[3] == 255);
 	EXPECT_TRUE(mac[4] == 254);
 	EXPECT_TRUE(mac[5] == 253);
+
+	// Group bit set (odd first byte): pspnet_adhoc rejects it as a destination.
+	EXPECT_FALSE(IsUsableMAC(macstr));
+	EXPECT_FALSE(IsUsableMAC("ff:ff:ff:ff:ff:ff"));
+	EXPECT_FALSE(IsUsableMAC("00:00:00:00:00:00"));
+	EXPECT_FALSE(IsUsableMAC("00:1d:0d:12:34"));
+	EXPECT_TRUE(IsUsableMAC("00:1d:0d:12:34:56"));
+	EXPECT_TRUE(IsUsableMAC("fe:1d:0d:12:34:56"));
+	for (int i = 0; i < 1000; i++) {
+		std::string rand = CreateRandMAC();
+		EXPECT_TRUE(IsUsableMAC(rand));
+		ParseMacAddress(rand, mac);
+		EXPECT_EQ_INT(mac[0] & 3, 0);
+	}
+	EXPECT_TRUE(CreateRandMAC() != CreateRandMAC());
 	return true;
 }
 
@@ -518,14 +556,22 @@ bool TestUtf8() {
 		EXPECT_TRUE(sanitized.substr(0, 3) == "abc");
 	}
 
-	// ConvertUTF8ToJavaModifiedUTF8 must simply drop an incomplete trailing
-	// sequence rather than asserting or crashing.
+	// ConvertUTF8ToJavaModifiedUTF8 must only output valid modified UTF-8, replacing bad bytes.
 	{
-		std::string input = "abc";
-		input += (char)0xF0;
+		const std::string replacement = "\xEF\xBF\xBD";  // U+FFFD
 		std::string output;
-		ConvertUTF8ToJavaModifiedUTF8(&output, input);
-		EXPECT_TRUE(output == "abc");
+
+		// An incomplete trailing sequence.
+		ConvertUTF8ToJavaModifiedUTF8(&output, std::string("abc\xF0"));
+		EXPECT_TRUE(output == "abc" + replacement);
+
+		// Bad bytes in the middle don't take the rest of the string with them.
+		ConvertUTF8ToJavaModifiedUTF8(&output, std::string("a\x80" "b\xC3?\xF0" "cd"));
+		EXPECT_TRUE(output == "a" + replacement + "b" + replacement + "?" + replacement + "cd");
+
+		// Valid 2 and 3 byte sequences are copied, NUL becomes C0 80, and a 4 byte one a surrogate pair.
+		ConvertUTF8ToJavaModifiedUTF8(&output, std::string("\xC3\xA9\xE2\x82\xAC", 5) + std::string(1, '\0') + "\xF0\x9F\x8E\xAE");
+		EXPECT_TRUE(output == std::string("\xC3\xA9\xE2\x82\xAC\xC0\x80\xED\xA0\xBC\xED\xBE\xAE"));
 	}
 
 	// ReplaceInvalidUTF8 must always return well-formed UTF-8, keeping the good parts.  This one
@@ -563,6 +609,23 @@ bool TestUtf8() {
 			EXPECT_TRUE(ReplaceInvalidUTF8(once) == once);
 		}
 	}
+
+	// Emoji detection, which picks color text rendering.
+	EXPECT_TRUE(CodepointIsProbablyEmoji(0x1F41B));  // bug
+	EXPECT_TRUE(CodepointIsProbablyEmoji(0x1F1EF));  // regional indicator J
+	EXPECT_TRUE(CodepointIsProbablyEmoji(0x231A));  // watch, first BMP range
+	EXPECT_TRUE(CodepointIsProbablyEmoji(0x2705));  // check mark button
+	EXPECT_TRUE(CodepointIsProbablyEmoji(0x2B55));  // circle, last BMP range
+	EXPECT_FALSE(CodepointIsProbablyEmoji('A'));
+	EXPECT_FALSE(CodepointIsProbablyEmoji(0x2600));  // sun, text by default
+	EXPECT_FALSE(CodepointIsProbablyEmoji(0x2713));  // check mark
+	EXPECT_FALSE(CodepointIsProbablyEmoji(0x2B56));
+	EXPECT_FALSE(CodepointIsProbablyEmoji(0x20000));  // CJK extension B
+	EXPECT_FALSE(CodepointIsProbablyEmoji(0x1D400));  // mathematical bold A
+	EXPECT_TRUE(AnyEmojiInString("Hi \xF0\x9F\x90\x9B", 7));
+	EXPECT_TRUE(AnyEmojiInString("\xE2\x98\x80\xEF\xB8\x8F", 6));  // sun + U+FE0F
+	EXPECT_FALSE(AnyEmojiInString("\xE2\x98\x80 sun", 7));
+	EXPECT_FALSE(AnyEmojiInString("\xF0\xA0\x80\x80", 4));  // CJK extension B
 
 	return true;
 }
@@ -695,7 +758,69 @@ static std::vector<u8> SerializerBufferWithCount(int count, size_t totalSize) {
 	return buf;
 }
 
+// Two action types, for picking a pending action's type from a savestate by its section name.
+struct SerializerTestActionA : public PSPAction {
+	static PSPAction *Create() { return new SerializerTestActionA(); }
+	void run(MipsCall &call) override {}
+	void DoState(PointerWrap &p) override {
+		auto s = p.Section("TestActionA", 1);
+		if (!s)
+			return;
+		Do(p, value);
+	}
+	u32 value = 0;
+};
+
+struct SerializerTestActionB : public PSPAction {
+	static PSPAction *Create() { return new SerializerTestActionB(); }
+	void run(MipsCall &call) override {}
+	void DoState(PointerWrap &p) override {
+		auto s = p.Section("TestActionB", 1);
+		if (!s)
+			return;
+		Do(p, value);
+	}
+	u32 value = 0;
+};
+
+static bool TestSavestateActionTypes() {
+	const int typeA = __KernelRegisterActionType(&SerializerTestActionA::Create);
+	const int typeB = __KernelRegisterActionType(&SerializerTestActionB::Create);
+
+	SerializerTestActionB saved;
+	saved.value = 1234;
+	std::vector<u8> buf;
+	EXPECT_TRUE(SerializerWrite(&buf, [&](PointerWrap &p) { saved.DoState(p); }));
+
+	// The saved type ID is the one this session numbers B with: nothing changes.
+	PSPAction *action = __KernelCreateActionForState(typeB, buf.data());
+	EXPECT_TRUE(action != nullptr && action->actionTypeID == typeB);
+	delete action;
+
+	// The saved ID is A's here, as when a version numbered the types differently: the section name picks B.
+	action = __KernelCreateActionForState(typeA, buf.data());
+	EXPECT_TRUE(action != nullptr && action->actionTypeID == typeB);
+	if (action) {
+		EXPECT_EQ_INT((int)SerializerRead(buf, [&](PointerWrap &p) { action->DoState(p); }), (int)PointerWrap::ERROR_NONE);
+		EXPECT_EQ_INT((int)((SerializerTestActionB *)action)->value, 1234);
+	}
+	delete action;
+
+	// No type has the section: the saved ID is used, as before.
+	std::vector<u8> other;
+	SerializerTestState unknown;
+	EXPECT_TRUE(SerializerWrite(&other, [&](PointerWrap &p) { unknown.DoState(p); }));
+	action = __KernelCreateActionForState(typeA, other.data());
+	EXPECT_TRUE(action != nullptr && action->actionTypeID == typeA);
+	delete action;
+	return true;
+}
+
 bool TestSerializer() {
+	if (!TestSavestateActionTypes()) {
+		return false;
+	}
+
 	// Plain values and PODs survive a measure/write/read round trip, and the measure pass agrees
 	// with the write pass about the size.
 	{
@@ -2556,10 +2681,14 @@ bool TestVFPUDot() {
 				toBits(a[0]), toBits(a[1]), toBits(a[2]), toBits(a[3]), toBits(b[0]), toBits(b[1]), toBits(b[2]), toBits(b[3]), actual, scalar, expected);
 			return false;
 		}
-		// vfpu_multi_dot on the last four a's as the matrix, each output against the reference.
+		// vfpu_multi_dot on the last four a's as the matrix, each output against the reference, at
+		// every term count.
 		memcpy(lastA[n & 3], a, sizeof(lastA[0]));
-		if ((n++ & 3) == 3 && !checkMulti(b, 2 + (int)(n % 3), (n & 4) != 0))
-			return false;
+		const bool transposed = (n++ & 1) != 0;
+		for (int terms = 1; terms <= 4; terms++) {
+			if (!checkMulti(b, terms, transposed))
+				return false;
+		}
 		return true;
 	};
 	return ForEachVFPUDotTestCase(check);
@@ -2677,6 +2806,31 @@ void TestGetMatrix(int matrix, MatrixSize sz) {
 		if (c.str() != d.str())
 			INFO_LOG(Log::System, "WRONG!");
 	}
+}
+
+bool TestVersionStrings() {
+	const Version release("v1.12.3");
+	EXPECT_TRUE(release.IsValid());
+	EXPECT_EQ_INT(release.major, 1);
+	EXPECT_EQ_INT(release.minor, 12);
+	EXPECT_EQ_INT(release.sub, 3);
+	EXPECT_EQ_INT(release.commits, 0);
+
+	const Version gitBuild("v1.12.3-456-gabcdef01");
+	EXPECT_TRUE(gitBuild == release);
+	EXPECT_EQ_INT(gitBuild.commits, 456);
+
+	const Version twoPart("v2.0");
+	EXPECT_EQ_INT(twoPart.sub, 0);
+	EXPECT_TRUE(release < twoPart);
+	EXPECT_TRUE(Version("v1.9.4") < release);
+
+	// Not octal.
+	EXPECT_EQ_INT(Version("1.08.09").minor, 8);
+	EXPECT_EQ_INT(Version("v1.2.3-gabcdef").commits, 0);
+	EXPECT_FALSE(Version("").IsValid());
+	EXPECT_FALSE(Version("unknown").IsValid());
+	return true;
 }
 
 bool TestParseLBN() {
@@ -3307,6 +3461,10 @@ static bool TestPathMore() {
 	EXPECT_TRUE(Path("/a/b/c").StartsWith(Path("/a/b")));
 	EXPECT_TRUE(Path("/a/b").StartsWith(Path()));
 	EXPECT_TRUE(Path("/a/bc").StartsWith(Path("/a/b")));
+	// An SD card folder as Android hands it over ('-' unescaped), and a file in it built with operator/ ('-' escaped).
+	const Path sdFolder("content://com.android.externalstorage.documents/tree/1234-ABCD%3AGames/document/1234-ABCD%3AGames");
+	EXPECT_TRUE((sdFolder / "/Game.iso").StartsWith(sdFolder));
+	EXPECT_FALSE(Path("content://com.android.externalstorage.documents/tree/1234-ABCD%3AOther/document/1234-ABCD%3AOther").StartsWith(sdFolder));
 	EXPECT_TRUE(Path("/a/b/c").StartsWithGlobalAndNotEqual(Path("/a/b")));
 	EXPECT_FALSE(Path("/a/b").StartsWithGlobalAndNotEqual(Path("/a/b")));
 	std::string diff;
@@ -4202,6 +4360,26 @@ bool TestUmdDiscType() {
 	return true;
 }
 
+bool TestDirectoryFileSystemRemove() {
+	const Path root = UnitTestTempPath("unittest_dirfs_remove");
+	File::DeleteDirRecursively(root);
+	File::CreateFullPath(root / "Dir");
+	File::WriteStringToFile(false, "x", root / "Dir/File.bin");
+
+	EXPECT_FALSE(File::Delete(root / "Dir/missing.bin", true));
+
+	SequentialHandleAllocator handles;
+	DirectoryFileSystem fs(&handles, root);
+	EXPECT_FALSE(fs.RemoveFile("/Dir/missing.bin"));
+	// The PSP's file systems ignore case, so on a case-sensitive host this has to find the file.
+	EXPECT_TRUE(fs.RemoveFile("/dir/FILE.BIN"));
+	EXPECT_FALSE(File::Exists(root / "Dir/File.bin"));
+	EXPECT_FALSE(fs.RemoveFile("/dir/FILE.BIN"));
+
+	File::DeleteDirRecursively(root);
+	return true;
+}
+
 bool TestGEDumpGameID() {
 	std::string id;
 	// PPSSPP's own dump names.
@@ -4610,6 +4788,135 @@ bool TestTextDrawerCache() {
 	return true;
 }
 
+// Makes our fonts readable through g_VFS, which the drawers load them from. Returns true if it registered
+// something, to undo with g_VFS.Clear().
+static bool RegisterFontAssets() {
+	if (g_VFS.Exists("Roboto_Condensed-Regular.ttf")) {
+		return false;
+	}
+	Path candidates[] = {
+		Path("assets"),
+		Path("../assets"),
+		File::GetExeDirectory() / "assets",
+		File::GetExeDirectory() / "../assets",
+	};
+	for (const auto &cand : candidates) {
+		if (File::Exists(cand / "Roboto_Condensed-Regular.ttf")) {
+			g_VFS.Register("", new DirectoryReader(cand));
+			return true;
+		}
+	}
+	return false;
+}
+
+bool TestTextDrawerSDL() {
+#if defined(HAVE_TEXT_DRAWER_SDL)
+	const bool registeredAssets = RegisterFontAssets();
+
+	TextDrawerSDL drawer(nullptr);
+	EXPECT_TRUE(drawer.SupportsColorEmoji());
+
+	const FontStyle font(FontFamily::SansSerif, 20, FontStyleFlags::Default);
+	float w = 0, h = 0;
+	std::string testStr = "Test \xF0\x9F\x90\x9B\xF0\x9F\x90\x9C\xF0\x9F\xA4\x94"; // 🐛🐜🤔
+	float textW = 0, textH = 0;
+	drawer.MeasureString(font, 1.0f, 1.0f, "Test", &textW, &textH);
+	drawer.MeasureString(font, 1.0f, 1.0f, testStr, &w, &h);
+	EXPECT_TRUE(w > 0.0f);
+	EXPECT_TRUE(h > 0.0f);
+	// Height of string with emoji must match the font character height, not inflated by oversized fallback font.
+	EXPECT_TRUE(h <= textH * 1.5f);
+
+	std::vector<uint8_t> bitmapData;
+	TextStringEntry entry(0);
+	bool success = drawer.DrawStringBitmapRect(font, 1.0f, bitmapData, entry, Draw::DataFormat::R8G8B8A8_UNORM, testStr, Bounds(0, 0, w, h), 0, true);
+	EXPECT_TRUE(success);
+	EXPECT_TRUE(!bitmapData.empty());
+	EXPECT_TRUE(entry.bmWidth > 0);
+	EXPECT_TRUE(entry.bmHeight > 0);
+	EXPECT_TRUE((float)entry.bmHeight <= textH * 1.5f);
+
+	if (registeredAssets) {
+		g_VFS.Clear();
+	}
+#endif
+	return true;
+}
+
+// Draws a two-line string whose first line is much shorter than its second, and checks where the first
+// line starts.
+static bool CheckTextDrawerAlignment(TextDrawer &drawer) {
+	drawer.SetForcedDPIScale(1.0f);
+	const FontStyle font(FontFamily::SansSerif, 20, FontStyleFlags::Default);
+
+	// Where the first line's leftmost coverage is, as a fraction of the text width.
+	auto firstLineStart = [&](std::string_view str, int align, float *start) {
+		std::vector<uint8_t> bitmap;
+		TextStringEntry entry(0);
+		if (!drawer.DrawStringBitmapRect(font, 1.0f, bitmap, entry, Draw::DataFormat::R8_UNORM, str, Bounds(0, 0, 1000.0f, 1000.0f), align, false)) {
+			return false;
+		}
+		if (entry.width <= 0 || (int)bitmap.size() < entry.bmWidth * entry.bmHeight) {
+			return false;
+		}
+		int minX = entry.bmWidth;
+		for (int y = 0; y < entry.height / 2; y++) {
+			for (int x = 0; x < minX; x++) {
+				if (bitmap[y * entry.bmWidth + x] > 0x40) {
+					minX = x;
+					break;
+				}
+			}
+		}
+		*start = (float)minX / (float)entry.width;
+		return true;
+	};
+
+	float start = 0.0f;
+	// Right-aligned first: DirectWrite used to keep that alignment for the next left-aligned string.
+	EXPECT_TRUE(firstLineStart("i\nWWWWWWWWWW", ALIGN_RIGHT, &start));
+	EXPECT_TRUE(start > 0.7f);
+	EXPECT_TRUE(firstLineStart("l\nWWWWWWWWWW", ALIGN_LEFT, &start));
+	EXPECT_TRUE(start < 0.2f);
+	EXPECT_TRUE(firstLineStart("i\nWWWWWWWWWW", ALIGN_HCENTER, &start));
+	EXPECT_TRUE(start > 0.3f && start < 0.6f);
+	return true;
+}
+
+bool TestTextDrawerAlignment() {
+	const bool registeredAssets = RegisterFontAssets();
+	bool success = true;
+#if defined(_WIN32) && !PPSSPP_PLATFORM(UWP)
+	{
+		TextDrawerWin32 gdi(nullptr);
+		if (!CheckTextDrawerAlignment(gdi)) {
+			printf("GDI text drawer failed\n");
+			success = false;
+		}
+		// Create() picks DirectWrite on Windows 10 and later. Its header doesn't compile after the
+		// lean Windows headers this file has already included.
+		std::unique_ptr<TextDrawer> directWrite(TextDrawer::Create(nullptr));
+		if (directWrite && !CheckTextDrawerAlignment(*directWrite)) {
+			printf("DirectWrite text drawer failed\n");
+			success = false;
+		}
+	}
+#endif
+#if defined(HAVE_TEXT_DRAWER_SDL)
+	{
+		TextDrawerSDL sdl(nullptr);
+		if (!CheckTextDrawerAlignment(sdl)) {
+			printf("SDL text drawer failed\n");
+			success = false;
+		}
+	}
+#endif
+	if (registeredAssets) {
+		g_VFS.Clear();
+	}
+	return success;
+}
+
 // Tab/Shift+Tab focus navigation walks the view hierarchy in declaration order rather than by
 // geometry, so what it does is entirely determined by CollectTabOrder - which is worth pinning
 // down, since the interesting cases (nesting, hidden tabs, disabled items) are all structural.
@@ -5009,8 +5316,109 @@ static bool TestRequestManager() {
 	return true;
 }
 
+// The icon cache is loaded from disk while it's already in use, so entries and downloads may have arrived
+// first.
+static bool TestIconCacheLoad() {
+	const Path path = UnitTestTempPath("unittest_icon.cache");
+	{
+		IconCache saved;
+		EXPECT_TRUE(saved.InsertIcon("a", IconFormat::PNG, std::string("saved a")));
+		EXPECT_TRUE(saved.InsertIcon("b", IconFormat::PNG, std::string("saved b")));
+		EXPECT_TRUE(saved.InsertIcon("c", IconFormat::PNG, std::string("saved c")));
+		FILE *f = File::OpenCFile(path, "wb");
+		EXPECT_TRUE(f);
+		saved.SaveToFile(f);
+		fclose(f);
+	}
+
+	IconCache cache;
+	EXPECT_TRUE(cache.InsertIcon("a", IconFormat::PNG, std::string("newer a, longer")));
+	EXPECT_TRUE(cache.MarkPending("b"));
+	FILE *f = File::OpenCFile(path, "rb");
+	EXPECT_TRUE(f);
+	const bool loaded = cache.LoadFromFile(f);
+	fclose(f);
+	File::Delete(path);
+	EXPECT_TRUE(loaded);
+
+	const IconCacheStats stats = cache.GetStats();
+	EXPECT_EQ_INT(stats.cachedCount, 3);
+	// "a" kept the newer entry.
+	EXPECT_EQ_INT(stats.dataSize, strlen("newer a, longer") + strlen("saved b") + strlen("saved c"));
+	// The download of "b" is no longer waited for, its result is turned away.
+	EXPECT_EQ_INT(stats.pending, 0);
+	EXPECT_TRUE(!cache.InsertIcon("b", IconFormat::PNG, std::string("downloaded b")));
+	return true;
+}
+
 // When the resampler drops a lasting excess of buffered audio, the waveform has to carry on
 // smoothly across the skip: jumping straight ahead was a click.
+// The reverb's resampling filters, fed sines a grain at a time. Each output frame has to be the
+// sine at the time it stands for, within the filters' ripple.
+static bool TestSasReverbFilters() {
+	const int history = SasReverb::UPSAMPLE_HISTORY;
+	const int grain = 128;
+	const int calls = 6;
+	const double amplitude = 10000.0;
+	const double twoPi = 2.0 * 3.14159265358979;
+	for (double freq : { 1000.0, 5000.0, 8000.0 }) {
+		// Upsampling 22khz to 44khz. Output frame g is centered on input frame g - (history - halfTaps + 1).
+		std::vector<int32_t> wet((history + grain) * 2);
+		const int upDelay = history - SasReverb::UPSAMPLE_HALF_TAPS + 1;
+		int worst = 0;
+		for (int c = 0; c < calls; c++) {
+			for (int i = 0; i < grain; i++) {
+				const int32_t v = (int32_t)lround(amplitude * sin(twoPi * freq * (c * grain + i) / 22050.0));
+				wet[(history + i) * 2] = v;
+				wet[(history + i) * 2 + 1] = -v;
+			}
+			int16_t out[grain * 4];
+			SasReverb::Upsample(out, wet.data(), grain);
+			for (int i = 0; i < grain * 2; i++) {
+				const double t = (c * grain * 2 + i) / 2.0 - upDelay;
+				if (t < history) {
+					continue;
+				}
+				const int expected = (int)lround(amplitude * sin(twoPi * freq * t / 22050.0));
+				worst = std::max(worst, abs(out[i * 2] - expected));
+				worst = std::max(worst, abs(out[i * 2 + 1] + expected));
+			}
+		}
+		if (worst > 16) {
+			printf("Upsample at %d Hz: off by up to %d\n", (int)freq, worst);
+			return false;
+		}
+
+		// Downsampling 44khz to 22khz. Output frame n is centered on input pair n - halfTaps, at its even frame.
+		std::vector<int32_t> even((history + grain) * 2), odd((history + grain) * 2);
+		worst = 0;
+		for (int c = 0; c < calls; c++) {
+			int32_t in[grain * 4];
+			for (int i = 0; i < grain * 2; i++) {
+				const int32_t v = (int32_t)lround(amplitude * sin(twoPi * freq * (c * grain * 2 + i) / 44100.0));
+				in[i * 2] = v;
+				in[i * 2 + 1] = -v;
+			}
+			int16_t out[grain * 2];
+			SasReverb::Downsample(out, in, grain, even.data(), odd.data());
+			for (int n = 0; n < grain; n++) {
+				const int t = (c * grain + n - SasReverb::UPSAMPLE_HALF_TAPS) * 2;
+				if (t < history * 2) {
+					continue;
+				}
+				const int expected = (int)lround(amplitude * sin(twoPi * freq * t / 44100.0));
+				worst = std::max(worst, abs(out[n * 2] - expected));
+				worst = std::max(worst, abs(out[n * 2 + 1] + expected));
+			}
+		}
+		if (worst > 16) {
+			printf("Downsample at %d Hz: off by up to %d\n", (int)freq, worst);
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool TestStereoResamplerExcessDrop() {
 	// Fast-forward caps the buffer at the target, and extra buffering raises the target. Other
 	// tests (the JIT harness) leave fast-forward on.
@@ -5092,6 +5500,7 @@ TestItem availableTests[] = {
 	TEST_ITEM(MathUtil),
 	TEST_ITEM(Parsers),
 	TEST_ITEM(FirmwareVersions),
+	TEST_ITEM(HomebrewFakeID),
 	TEST_ITEM(TruncateCpy),
 	TEST_ITEM(MemBlockInfoSaveState),
 	TEST_ITEM(MemBlockInfoRangeWrap),
@@ -5122,6 +5531,7 @@ TestItem availableTests[] = {
 	TEST_ITEM(VFPUDotJit),
 	TEST_ITEM(VFPUMatrixTranspose),
 	TEST_ITEM(ParseLBN),
+	TEST_ITEM(VersionStrings),
 	TEST_ITEM(CachingFileLoader),
 	TEST_ITEM(QuickTexHash),
 	TEST_ITEM(CLZ),
@@ -5154,6 +5564,7 @@ TestItem availableTests[] = {
 	TEST_ITEM(SIMD),
 	TEST_ITEM(CrossSIMD),
 	TEST_ITEM(VolumeFunc),
+	TEST_ITEM(SasReverbFilters),
 	TEST_ITEM(ConfigSettings),
 	TEST_ITEM(SplitSearch),
 	TEST_ITEM(FriendlyPath),
@@ -5177,9 +5588,12 @@ TestItem availableTests[] = {
 	TEST_ITEM(UIFlowLayout),
 	TEST_ITEM(UITextEdit),
 	TEST_ITEM(TextDrawerCache),
+	TEST_ITEM(TextDrawerSDL),
+	TEST_ITEM(TextDrawerAlignment),
 	TEST_ITEM(FatShortNames),
 	TEST_ITEM(GEDumpGameID),
 	TEST_ITEM(UmdDiscType),
+	TEST_ITEM(DirectoryFileSystemRemove),
 	TEST_ITEM(QueueBuf),
 	TEST_ITEM(RequestManager),
 	TEST_ITEM(StackWalk),
@@ -5187,6 +5601,7 @@ TestItem availableTests[] = {
 	TEST_ITEM(SaveStateMounts),
 	TEST_ITEM(SaveStatePeek),
 	TEST_ITEM(StereoResamplerExcessDrop),
+	TEST_ITEM(IconCacheLoad),
 };
 
 int main(int argc, const char *argv[]) {

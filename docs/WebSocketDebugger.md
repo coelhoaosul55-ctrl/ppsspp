@@ -49,6 +49,11 @@ This doc is a local reference, the user-facing documentation is on the website.
 - The debugger only actually does anything while `WebServerFlags::DEBUGGER`
   is enabled (see "Enabling it" below) - the HTTP server itself may also be
   running for other reasons (Remote ISO, upload).
+- In RetroAchievements hardcore mode, every request fails except `version`,
+  `cpu.resume`, `broadcast.*`, `client.*`, `log.*`, `game.*` and `gpu.stats.*`
+  (`AllowedInHardcoreMode()` in `WebSocket.cpp`), as the native debuggers are
+  disabled there too. `game.speed.set` and the `game.state.*` loads still refuse
+  on their own.
 
 ## Message protocol
 
@@ -91,12 +96,23 @@ If you would rather not track which those are, ask to be told explicitly:
 <- { "event": "cpu.resume" }
 ```
 
-With that on, every request draws exactly one immediate reply - a response, an
-`error`, or a `deferred` - so a client can correlate without a hardcoded list,
+With that on, every request draws exactly one reply - a response, an `error`,
+or a `deferred` - so a client can correlate without a hardcoded list,
 including for events added in future versions. It is off by default and must
 stay that way: an extra message would break a client that correlates purely by
 ticket, and it can't reuse the request's event name because for
 `input.buttons.press` that is exactly what the real, later answer looks like.
+
+Requests whose later answer carries their ticket get no `deferred`: that
+answer (the response, or an `error`) is their one reply, however long it takes.
+That holds for `input.buttons.press`, `gpu.stats.get`, `gpu.record.dump` and
+the `game.state.*` operations sent with `wait`. Sent without a ticket, they
+get a `deferred` like the others.
+
+```json
+-> { "event": "game.state.save", "path": "a.ppst", "wait": true, "ticket": 8 }
+<- { "event": "game.state.save", "message": "Saved State", "metadata": "", "ticket": 8 }
+```
 
 Errors look like this:
 ```json
@@ -126,8 +142,8 @@ Sent without you asking, whenever the underlying state changes:
 | Event | Sent when | Source |
 |---|---|---|
 | `log` | A new log line is emitted | `LogBroadcaster.cpp` |
-| `game.start` | A game finishes booting | `GameBroadcaster.cpp` |
-| `game.quit` | The game is closed/reset | `GameBroadcaster.cpp` |
+| `game.start` | A game finishes booting, also after a reset | `GameBroadcaster.cpp` |
+| `game.quit` | The game is closed/reset (for a reset, sent together with the `game.start`, once it has booted again) | `GameBroadcaster.cpp` |
 | `game.pause` / `game.resume` | User opens/leaves the pause menu | `GameBroadcaster.cpp` |
 | `cpu.stepping` | CPU enters a stepping/break state | `SteppingBroadcaster.cpp` |
 | `cpu.resume` | CPU resumes from stepping | `SteppingBroadcaster.cpp` |
@@ -293,6 +309,7 @@ file - this is just an index.
 | HLE | `hle.thread.list/wake/stop`, `hle.func.list/add/remove/removeRange/rename/scan`, `hle.func.hash` (the code hash and size of the analyzed function at an address, as `hardcodedHashes` in `MIPSAnalyst.cpp` needs them, and the name of the entry already matching it if any), `hle.module.list`, `hle.module.saveSymbols/loadSymbols` (save/load one module's symbols to/from its standard `PSP/SYSTEM/SYMBOLS/<moduleName>_<crc>.ppsym` file, shared across any game that loads the same module - see `SymbolMap::GetModuleSymbolsPath`), `hle.game.saveSymbols/loadSymbols` (the same for symbols that aren't inside any module - heap, stack, scratchpad, hardware registers - which describe one game's memory layout and so go to a per-game `PSP/SYSTEM/SYMBOLS/<gameID>_syms.ppsym` instead; see `SymbolMap::GetGameSymbolsPath`), `hle.backtrace` | `HLESubscriber.cpp` |
 | Data symbols | `hle.data.list/add/remove/rename` - label discovered data (structs, tables, buffers) with a name/type, same idea as `hle.func.*` but for `ST_DATA` symbols | `HLESubscriber.cpp` |
 | Kernel objects | `hle.object.list` (every live kernel object of every type at once, with an optional `type` filter - uid/type/name/one-line summary only); `hle.eventflag.list/info`, `hle.mutex.list/info`, `hle.semaphore.list/info`, `hle.msgpipe.list/info`, `hle.callback.list/info` (per-type full detail, including waiting-thread lists) - all read-only, never mutate kernel state | `HLEKernelObjectSubscriber.cpp` |
+| Media Engine | `me.status` (pc, halted/in reset, its interrupt controller and COP0 state). Its registers and memory go through the events above with `cpu: "me"`, see below | `CPUCoreSubscriber.cpp` |
 | GPU stats | `gpu.stats.get`, `gpu.stats.feed` | `GPUStatsSubscriber.cpp` |
 | GPU recording | `gpu.record.dump` | `GPURecordSubscriber.cpp` |
 | GPU buffers | `gpu.buffer.screenshot`, `gpu.buffer.renderColor/renderDepth/renderStencil`, `gpu.buffer.texture`, `gpu.buffer.clut` | `GPUBufferSubscriber.cpp` |
@@ -300,6 +317,24 @@ file - this is just an index.
 | Replay | `replay.begin/abort/flush/execute/status`, `replay.time.get/set` | `ReplaySubscriber.cpp` |
 | Client config | `broadcast.config.get/set`, `client.config.get/set` | `ClientConfigSubscriber.cpp` |
 | Log channels | `log.channels.list`, `log.channel.set` - query/change a log channel's level (string: `notice`/`error`/`warning`/`info`/`debug`/`verbose`) and/or enabled state, enabling one also turns logging as a whole on, which headless has off without `--log`; the `log` event itself (the passive message stream, unaffected by this) keeps its existing numeric `level`, see `LogBroadcaster.cpp` | `LogConfigSubscriber.cpp` |
+
+### The Media Engine
+
+When the Media Engine is emulated (`--me-core`, for homebrew that runs code on it), these events take an
+optional `cpu` parameter, `"main"` (the default) or `"me"`: `cpu.getAllRegs`, `cpu.getReg`, `cpu.setReg`,
+`cpu.evaluate`, `memory.read_u8/u16/u32`, `memory.read`, `memory.readString`, `memory.write_u8/u16/u32`,
+`memory.write`, `memory.search` and `memory.disasm`. With `"me"` they use the ME's registers and what it
+sees of memory: its eDRAM at 0 (and its mirrors), its own memory at 0x04000000, the boot page at
+0xBFC00000, and RAM. Expressions and disassembly read the same memory. A request for `"me"` fails when the
+ME isn't emulated, and `cpu` can't be combined with `thread`. `memory.searchDisasm` doesn't support it yet.
+
+`memory.read_u8/u16/u32` also read hardware registers whose reads have no side effects, as the chosen
+CPU sees them: the boot page from the main CPU, the ME's interrupt controller (0xBC300000) only from the ME.
+Writes to hardware registers are refused. `memory.disasm` for the ME has one instruction a line, no
+macros or data lines, and no branch guides.
+
+Breakpoints and stepping are main CPU only so far. Both CPUs stop together, since the ME runs as the
+main CPU catches it up.
 
 ## Enabling it
 

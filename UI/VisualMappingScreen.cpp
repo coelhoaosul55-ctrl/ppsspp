@@ -60,6 +60,9 @@ public:
 		using namespace UI;
 
 		const AtlasImage *whiteImage = dc.Draw()->GetAtlas()->getImage(dc.GetTheme().whiteImage);
+		if (!whiteImage) {
+			return;
+		}
 		float centerU = (whiteImage->u1 + whiteImage->u2) * 0.5f;
 		float centerV = (whiteImage->v1 + whiteImage->v2) * 0.5f;
 
@@ -234,6 +237,8 @@ private:
 	};
 
 	MockButton *AddButton(int button, ImageID img, ImageID bg, float angle, float w, float h, float l, float t);
+	// Null for a button the picture doesn't have.
+	MockButton *GetButton(int btn) const;
 
 	void OnSelectButton(UI::EventParams &e);
 
@@ -282,8 +287,14 @@ void MockPSP::SelectButton(int btn) {
 	selectedButton_ = btn;
 }
 
+MockButton *MockPSP::GetButton(int btn) const {
+	// Not operator[]: that would add a null entry, which Layout() then dereferences.
+	auto it = buttons_.find(btn);
+	return it != buttons_.end() ? it->second : nullptr;
+}
+
 void MockPSP::FocusButton(int btn) {
-	MockButton *view = buttons_[btn];
+	MockButton *view = GetButton(btn);
 	if (view) {
 		view->SetFocus(UI::FocusFlags::CAUSE_FORCED);
 	} else {
@@ -292,7 +303,7 @@ void MockPSP::FocusButton(int btn) {
 }
 
 void MockPSP::NotifyPressed(int btn) {
-	MockButton *view = buttons_[btn];
+	MockButton *view = GetButton(btn);
 	if (view)
 		view->NotifyPressed();
 }
@@ -311,7 +322,7 @@ bool MockPSP::SubviewFocused(View *view) {
 }
 
 float MockPSP::GetPopupOffset() {
-	MockButton *view = buttons_[selectedButton_];
+	MockButton *view = GetButton(selectedButton_);
 	if (!view)
 		return 0.0f;
 
@@ -406,7 +417,8 @@ void VisualMappingScreen::CreateContentViews(UI::ViewGroup *parent) {
 }
 
 bool VisualMappingScreen::key(const KeyInput &key) {
-	if (key.flags & KeyInputFlags::DOWN) {
+	// Input can arrive before the views have been created.
+	if (psp_ && (key.flags & KeyInputFlags::DOWN)) {
 		std::vector<int> pspKeys;
 		KeyMap::InputMappingToPspButton(InputMapping(key.deviceId, key.keyCode), &pspKeys);
 		for (int pspKey : pspKeys) {
@@ -427,6 +439,11 @@ bool VisualMappingScreen::key(const KeyInput &key) {
 }
 
 void VisualMappingScreen::axis(const AxisInput &axis) {
+	if (!psp_) {
+		UITwoPaneBaseDialogScreen::axis(axis);
+		return;
+	}
+
 	std::vector<int> results;
 	if (axis.value >= g_Config.fAnalogDeadzone * 0.7f)
 		KeyMap::InputMappingToPspButton(InputMapping(axis.deviceId, axis.axisId, 1), &results);
@@ -489,6 +506,10 @@ void VisualMappingScreen::HandleKeyMapping(const KeyMap::MultiInputMapping &key)
 }
 
 void VisualMappingScreen::dialogFinished(const Screen *dialog, DialogResult result) {
+	if (!psp_) {
+		// Two clicks in one frame can push another screen on top of this one before it ever got its views.
+		return;
+	}
 	if (result == DR_YES && nextKey_ != 0) {
 		MapNext(true);
 	} else {

@@ -175,6 +175,28 @@ public:
 		return NULL;
 	}
 
+	bool actionTypeMatchesSection(int actionType, const u8 *marker) {
+		if (actionType < 0 || actionType >= (int)types_.size() || types_[actionType] == NULL) {
+			return false;
+		}
+		PSPAction *a = types_[actionType]();
+		u8 *ptr = nullptr;
+		PointerWrap measure(&ptr, PointerWrap::MODE_MEASURE);
+		a->DoState(measure);
+		delete a;
+		const char *title = measure.FirstSectionMarker();
+		return title != nullptr && memcmp(title, marker, 16) == 0;
+	}
+
+	int findActionTypeBySection(const u8 *marker) {
+		for (int i = 0; i < (int)types_.size(); i++) {
+			if (actionTypeMatchesSection(i, marker)) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
 	void DoState(PointerWrap &p) {
 		auto s = p.Section("MipsCallManager", 1);
 		if (!s)
@@ -594,6 +616,17 @@ void __KernelRestoreActionType(int actionType, ActionCreator creator) {
 }
 
 PSPAction *__KernelCreateAction(int actionType) {
+	return mipsCalls.createActionByType(actionType);
+}
+
+PSPAction *__KernelCreateActionForState(int actionType, const u8 *marker) {
+	if (!mipsCalls.actionTypeMatchesSection(actionType, marker)) {
+		const int found = mipsCalls.findActionTypeBySection(marker);
+		if (found >= 0) {
+			WARN_LOG(Log::SaveState, "Action type %d in savestate is %d here", actionType, found);
+			actionType = found;
+		}
+	}
 	return mipsCalls.createActionByType(actionType);
 }
 
@@ -1119,7 +1152,10 @@ bool __KernelSwitchToThread(SceUID threadID, const char *reason)
 	PSPThread *t = kernelObjects.Get<PSPThread>(threadID, error);
 	if (!t)
 	{
-		ERROR_LOG_REPORT(Log::sceKernel, "__KernelSwitchToThread: %x doesn't exist", threadID);
+		// 0 means there was no current thread when the interrupt was taken.
+		if (threadID != 0) {
+			ERROR_LOG_REPORT(Log::sceKernel, "__KernelSwitchToThread: %x doesn't exist", threadID);
+		}
 		hleReSchedule("switch to deleted thread");
 	}
 	else if (t->isReady() || t->isRunning())
@@ -3792,6 +3828,14 @@ bool __KernelCheckThreadCallbacks(PSPThread *thread, bool force) {
 		return false;
 	}
 
+	// A thread in a wait that doesn't take callbacks (a GE sync, a ctrl read, an HLE delay) keeps them
+	// pending until it processes callbacks again (pspautotests threads/callbacks/noncbwait). Running
+	// them here would also lose the wait, which has no functions to pause it.
+	if (thread->isWaiting() && thread->nt.waitType != WAITTYPE_NONE && !waitTypeFuncs[thread->nt.waitType].beginFunc) {
+		ERROR_LOG_REPORT_ONCE(cbInNonCbWait, Log::sceKernel, "Not running callbacks on a thread in wait type %d (%s), %s", thread->nt.waitType, WaitTypeToString(thread->nt.waitType), force ? "forced" : "processing callbacks");
+		return false;
+	}
+
 	if (!thread->callbacks.empty()) {
 		u32 error;
 		for (auto it = thread->callbacks.begin(), end = thread->callbacks.end(); it != end; ++it) {
@@ -4189,7 +4233,8 @@ SceUID sceKernelRegisterThreadEventHandler(const char *name, SceUID threadID, u3
 	}
 	u32 error;
 	if (kernelObjects.Get<PSPThread>(threadID, error) == NULL && threadID != SCE_TE_THREADID_ALL_USER) {
-		return hleReportError(Log::sceKernel, error, "bad thread id");
+		// This happens a lot in the XMB with threadID == 0.
+		return hleLogError(Log::sceKernel, error, "bad thread id");
 	}
 	if ((mask & ~THREADEVENT_SUPPORTED) != 0) {
 		return hleReportError(Log::sceKernel, SCE_KERNEL_ERROR_ILLEGAL_MASK, "invalid event mask");

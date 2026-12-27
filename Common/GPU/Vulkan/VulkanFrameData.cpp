@@ -82,7 +82,10 @@ void FrameData::AcquireNextImage(VulkanContext *vulkan) {
 		res = presentation->AcquireNextImage(vulkan, acquireSemaphore, &curSwapchainImage);
 	} else {
 		// Get the index of the next available swapchain image, and a semaphore to block command buffer execution on.
-		res = vkAcquireNextImageKHR(vulkan->GetDevice(), vulkan->GetSwapchain(), UINT64_MAX, acquireSemaphore, (VkFence)VK_NULL_HANDLE, &curSwapchainImage);
+		// Not forever: a stuck compositor would hang the render thread, and on Android the UI thread joining
+		// it (ANR). A timeout skips presenting this frame. Older Android versions ignore the timeout.
+		const uint64_t timeoutNs = 2000000000ULL;  // 2 seconds.
+		res = vkAcquireNextImageKHR(vulkan->GetDevice(), vulkan->GetSwapchain(), timeoutNs, acquireSemaphore, (VkFence)VK_NULL_HANDLE, &curSwapchainImage);
 	}
 	switch (res) {
 	case VK_SUCCESS:
@@ -99,14 +102,18 @@ void FrameData::AcquireNextImage(VulkanContext *vulkan) {
 		// We do not set hasAcquired here!
 		WARN_LOG(Log::G3D, "%s returned from AcquireNextImage - processing the frame, but not presenting", VulkanResultToString(res));
 		skipSwap = true;
+		acquireTimedOut = res == VK_TIMEOUT;
 		break;
 	case VK_ERROR_SURFACE_LOST_KHR:
 		ERROR_LOG(Log::G3D, "%s returned from AcquireNextImage - ignoring, but this better be during shutdown", VulkanResultToString(res));
 		skipSwap = true;
 		break;
 	default:
-		// Weird, shouldn't get any other values. Maybe lost device?
-		_assert_msg_(false, "vkAcquireNextImageKHR failed! result=%s", VulkanResultToString(res));
+		// A lost device can't be recovered from. Anything else can come from the window system or the driver, and
+		// a new swapchain might work.
+		_assert_msg_(res != VK_ERROR_DEVICE_LOST, "vkAcquireNextImageKHR failed! result=%s", VulkanResultToString(res));
+		ERROR_LOG(Log::G3D, "vkAcquireNextImageKHR failed! result=%s", VulkanResultToString(res));
+		skipSwap = true;
 		break;
 	}
 }

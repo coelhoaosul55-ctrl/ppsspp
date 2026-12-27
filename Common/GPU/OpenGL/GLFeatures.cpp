@@ -15,6 +15,18 @@
 
 #include "Common/GPU/OpenGL/GLFeatures.h"
 
+#if PPSSPP_PLATFORM(SWITCH)
+#include <glsym/rglgen.h>
+
+// Not in the glsym map (see GLSwitch.h).
+PPSSPP_PFNGLCLIPCONTROLPROC ppsspp_glClipControl;
+
+void ResolveSwitchGLSymbols(GLSwitchProc (*getProcAddress)(const char *name)) {
+	rglgen_resolve_symbols(getProcAddress);
+	ppsspp_glClipControl = (PPSSPP_PFNGLCLIPCONTROLPROC)getProcAddress("glClipControl");
+}
+#endif
+
 // The EXT spellings come from EXT_clip_cull_distance, which the Switch's GL
 // headers do not carry - the core names are there and hold the same values.
 #if !defined(GL_MAX_CLIP_DISTANCES_EXT) && defined(GL_MAX_CLIP_DISTANCES)
@@ -54,6 +66,7 @@ static std::set<std::string> g_set_egl_extensions;
 
 static bool extensionsDone = false;
 static bool useCoreContext = false;
+static bool forceGLES2 = false;
 
 static void ParseExtensionsString(const std::string& str, std::set<std::string> &output) {
 	output.clear();
@@ -246,6 +259,10 @@ bool CheckGLExtensions() {
 		}
 	}
 
+	// The context is ES 3.x, with its entry points loaded, even where GLES3 is off (older ARM Mali drivers, forced
+	// 2.0). ES 3.0 features that need nothing from the shaders can still be used then.
+	bool esContext3 = false;
+
 	if (!gl_extensions.IsGLES) { // For desktop GL
 		gl_extensions.ver[0] = parsed[0];
 		gl_extensions.ver[1] = parsed[1];
@@ -329,6 +346,15 @@ bool CheckGLExtensions() {
 		// If we have GLEW/similar, assume GLES3 loaded.
 		gl_extensions.GLES3 = gl_extensions.ver[0] >= 3;
 #endif
+		esContext3 = gl_extensions.ver[0] >= 3;
+
+		if (forceGLES2) {
+			// Drivers hand out an ES 3 context when asked for 2.0, so treat it as 2.0 ourselves.
+			INFO_LOG(Log::G3D, "Forcing OpenGL ES 2.0");
+			gl_extensions.ver[0] = 2;
+			gl_extensions.ver[1] = 0;
+			gl_extensions.GLES3 = false;
+		}
 
 		if (gl_extensions.GLES3) {
 			if (gl_extensions.ver[1] >= 1) {
@@ -378,10 +404,18 @@ bool CheckGLExtensions() {
 	gl_extensions.ARB_shader_image_load_store = (g_set_gl_extensions.count("GL_ARB_shader_image_load_store") != 0) || (g_set_gl_extensions.count("GL_EXT_shader_image_load_store") != 0);
 	gl_extensions.ARB_shading_language_420pack = (g_set_gl_extensions.count("GL_ARB_shading_language_420pack") != 0);
 	gl_extensions.EXT_gpu_shader4 = g_set_gl_extensions.count("GL_EXT_gpu_shader4") != 0;
+	gl_extensions.ARB_shader_bit_encoding = g_set_gl_extensions.count("GL_ARB_shader_bit_encoding") != 0;
+	if (gl_extensions.gpuVendor == GPU_VENDOR_INTEL && !gl_extensions.IsGLES && !gl_extensions.VersionGEThan(3, 3, 0)) {
+		// Intel's Windows driver for HD Graphics 2000/3000 (GL 3.1) lists the extension, but its GLSL 1.40
+		// compiler says it's not supported and then rejects floatBitsToUint and friends.
+		gl_extensions.ARB_shader_bit_encoding = false;
+	}
 	gl_extensions.NV_framebuffer_blit = g_set_gl_extensions.count("GL_NV_framebuffer_blit") != 0;
 	gl_extensions.NV_copy_image = g_set_gl_extensions.count("GL_NV_copy_image") != 0;
-	gl_extensions.OES_copy_image = g_set_gl_extensions.count("GL_OES_copy_image") != 0;
-	gl_extensions.EXT_copy_image = g_set_gl_extensions.count("GL_EXT_copy_image") != 0;
+	// Both need ES 3.0, so not where we treat the context as 2.0.
+	const bool es3OrDesktop = !gl_extensions.IsGLES || gl_extensions.GLES3;
+	gl_extensions.OES_copy_image = g_set_gl_extensions.count("GL_OES_copy_image") != 0 && es3OrDesktop;
+	gl_extensions.EXT_copy_image = g_set_gl_extensions.count("GL_EXT_copy_image") != 0 && es3OrDesktop;
 	gl_extensions.ARB_copy_image = g_set_gl_extensions.count("GL_ARB_copy_image") != 0;
 	gl_extensions.ARB_buffer_storage = g_set_gl_extensions.count("GL_ARB_buffer_storage") != 0;
 	gl_extensions.ARB_vertex_array_object = g_set_gl_extensions.count("GL_ARB_vertex_array_object") != 0;
@@ -421,7 +455,8 @@ bool CheckGLExtensions() {
 		gl_extensions.OES_texture_float = g_set_gl_extensions.count("GL_OES_texture_float") != 0;
 		gl_extensions.OES_texture_3D = g_set_gl_extensions.count("GL_OES_texture_3D") != 0;
 		gl_extensions.EXT_buffer_storage = g_set_gl_extensions.count("GL_EXT_buffer_storage") != 0;
-		gl_extensions.EXT_clip_cull_distance = g_set_gl_extensions.count("GL_EXT_clip_cull_distance") != 0;
+		// Needs ES 3.0 (and GLSL ES 3.00 shaders), so not where we treat the context as 2.0.
+		gl_extensions.EXT_clip_cull_distance = g_set_gl_extensions.count("GL_EXT_clip_cull_distance") != 0 && gl_extensions.GLES3;
 		gl_extensions.EXT_depth_clamp = g_set_gl_extensions.count("GL_EXT_depth_clamp") != 0;
 		gl_extensions.EXT_clip_control = g_set_gl_extensions.count("GL_EXT_clip_control") != 0;
 		gl_extensions.EXT_disjoint_timer_query = g_set_gl_extensions.count("GL_EXT_disjoint_timer_query") != 0;
@@ -480,8 +515,9 @@ bool CheckGLExtensions() {
 		gl_extensions.EXT_unpack_subimage = true;
 	}
 
-	// GLES 3 subsumes many ES2 extensions.
-	if (gl_extensions.GLES3) {
+	// GLES 3 subsumes many ES2 extensions, and 3.x drivers often don't list them. These two need nothing from
+	// the shaders, so a 3.x context has them where we use it as 2.0, too.
+	if (gl_extensions.GLES3 || esContext3) {
 		gl_extensions.EXT_blend_minmax = true;
 		gl_extensions.EXT_unpack_subimage = true;
 	}
@@ -555,6 +591,8 @@ bool CheckGLExtensions() {
 		gl_extensions.ARB_vertex_array_object = true;
 		gl_extensions.ARB_framebuffer_object = true;
 	}
+
+	gl_extensions.blitFramebuffer = gl_extensions.ARB_framebuffer_object || gl_extensions.GLES3 || esContext3;
 
 	// Add any extensions that are included in core.  May be elided.
 	if (!gl_extensions.IsGLES) {
@@ -702,6 +740,11 @@ void SetGLCoreContext(bool flag) {
 	}
 }
 
+// Takes effect at the next CheckGLExtensions() after ResetGLExtensions(), or the first.
+void SetForceGLES2(bool flag) {
+	forceGLES2 = flag;
+}
+
 void ResetGLExtensions() {
 	extensionsDone = false;
 
@@ -726,8 +769,12 @@ std::string ApplyGLSLPrelude(const std::string &source, uint32_t stage) {
 	} else if (gl_extensions.IsGLES && gl_extensions.GLES3) {
 		version = StringFromFormat("#version %d es\n", gl_extensions.GLSLVersion());
 	}
-	if (stage == GL_FRAGMENT_SHADER) {
+	// The fragment prelude only sets a default float precision. Leave it out if the shader sets its own:
+	// it would go above any #extension in the shader, which strict GLES compilers reject.
+	if (stage == GL_FRAGMENT_SHADER && source.find("precision ") == std::string::npos) {
 		temp = version + glsl_fragment_prelude + source;
+	} else if (stage == GL_FRAGMENT_SHADER) {
+		temp = version + source;
 	} else if (stage == GL_VERTEX_SHADER) {
 		temp = version + source;
 	}

@@ -18,6 +18,7 @@
 #include "ppsspp_config.h"
 #if PPSSPP_ARCH(X86) || PPSSPP_ARCH(AMD64)
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include "Common/StringUtils.h"
@@ -25,6 +26,13 @@
 #include "Core/MIPS/MIPSTables.h"
 #include "Core/MIPS/x86/X64IRJit.h"
 #include "Core/MIPS/x86/X64IRRegCache.h"
+
+#if PPSSPP_PLATFORM(WINDOWS) && PPSSPP_ARCH(AMD64) && !PPSSPP_PLATFORM(UWP)
+#define X64JIT_UNWIND_TABLE 1
+#include "Common/CommonWindows.h"
+#else
+#define X64JIT_UNWIND_TABLE 0
+#endif
 
 namespace MIPSComp {
 
@@ -48,7 +56,53 @@ X64JitBackend::X64JitBackend(JitOptions &jitopt)
 	regs_.Init(this);
 }
 
-X64JitBackend::~X64JitBackend() {}
+X64JitBackend::~X64JitBackend() {
+	UnregisterUnwindInfo();
+}
+
+void X64JitBackend::EmitUnwindInfo(const X64UnwindInfo &blockFrame) {
+	unwindTableData_.clear();
+#if X64JIT_UNWIND_TABLE
+	auto emit = [&](const X64UnwindInfo &info) {
+		std::vector<u8> data = info.Serialize();
+		const u8 *at = AlignCode4();
+		u8 *writable = GetWritableCodePtr();
+		ReserveCodeSpace((int)data.size());
+		memcpy(writable, data.data(), data.size());
+		return (uint32_t)GetOffset(at);
+	};
+	auto add = [&](const u8 *start, const u8 *end, uint32_t data) {
+		_assert_(start < end);
+		// The table must be sorted, without overlaps.
+		_assert_(unwindTableData_.empty() || GetOffset(start) >= unwindTableData_[unwindTableData_.size() - 2]);
+		unwindTableData_.push_back((uint32_t)GetOffset(start));
+		unwindTableData_.push_back((uint32_t)GetOffset(end));
+		unwindTableData_.push_back(data);
+	};
+
+	for (const X64UnwindInfo &info : unwind_)
+		add(info.Start(), info.End(), emit(info));
+	uint32_t blockData = emit(blockFrame.InFrame(nullptr, nullptr));
+	// The rest of the space, including the page alignment padding before the first block.
+	add(GetCodePtr(), GetBasePtr() + GetRegionSize(), blockData);
+#endif
+}
+
+void X64JitBackend::RegisterUnwindInfo() {
+	UnregisterUnwindInfo();
+#if X64JIT_UNWIND_TABLE
+	static_assert(sizeof(RUNTIME_FUNCTION) == 3 * sizeof(uint32_t), "RUNTIME_FUNCTION layout");
+	if (!unwindTableData_.empty())
+		unwindTable_ = RegisterFunctionTable(unwindTableData_.data(), (uint32_t)(unwindTableData_.size() / 3), GetBasePtr(), GetRegionSize());
+#endif
+}
+
+void X64JitBackend::UnregisterUnwindInfo() {
+#if X64JIT_UNWIND_TABLE
+	UnregisterFunctionTable(unwindTable_);
+	unwindTable_ = nullptr;
+#endif
+}
 
 static void NoBlockExits() {
 	_assert_msg_(false, "Never exited block, invalid IR?");
@@ -57,6 +111,13 @@ static void NoBlockExits() {
 bool X64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instructions, int count) {
 	if (GetSpaceLeft() < 0x800)
 		return false;
+
+	// On W^X platforms (UWP), the pages we write have to be made writable first, and executable after.
+	// x86 instruction sizes vary a lot, so the range is also extended in the loop below as needed.
+	static constexpr size_t WRITE_MARGIN = 1024;
+	const size_t sizeEstimate = std::min((size_t)GetSpaceLeft(), (size_t)count * 64 + WRITE_MARGIN);
+	BeginWrite(sizeEstimate);
+	const u8 *writableEnd = GetCodePointer() + sizeEstimate;
 
 	bool wroteCheckedOffset = false;
 	if (jo.enableBlocklink && !jo.useBackJump) {
@@ -93,6 +154,12 @@ bool X64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		regs_.SetIRIndex(i);
 		addresses.push_back(GetCodePtr());
 
+		if (PlatformIsWXExclusive() && writableEnd - GetCodePointer() < (ptrdiff_t)WRITE_MARGIN) {
+			const size_t more = std::min((size_t)GetSpaceLeft(), (size_t)4096);
+			ContinueWrite(more);
+			writableEnd = GetCodePointer() + more;
+		}
+
 		CompileIRInst(inst);
 
 		if (jo.Disabled(JitDisable::REGALLOC_GPR) || jo.Disabled(JitDisable::REGALLOC_FPR))
@@ -100,6 +167,7 @@ bool X64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 
 		// Safety check, in case we get a bunch of really large jit ops without a lot of branching.
 		if (GetSpaceLeft() < 0x800) {
+			EndWrite();
 			compilingBlockNum_ = -1;
 			return false;
 		}
@@ -167,6 +235,7 @@ bool X64JitBackend::CompileBlock(int block_num, u32 startPC, const IRInst *instr
 		}
 	}
 
+	EndWrite();
 	compilingBlockNum_ = -1;
 
 	return true;

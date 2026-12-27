@@ -242,7 +242,7 @@ int IntrHandler::queueUp(int subintr) {
 
 void IntrHandler::DoState(PointerWrap &p)
 {
-	auto s = p.Section("IntrHandler", 1, 2);
+	auto s = p.Section("IntrHandler", 1, 3);
 	if (!s)
 		return;
 
@@ -254,6 +254,13 @@ void IntrHandler::DoState(PointerWrap &p)
 		Do(p, baseEnabled_);
 	} else {
 		setBaseHandler(0, 0);
+	}
+	// A state saved inside a handler is charged its exit cost on the way out, so the costs have to
+	// come from the state, not from whatever ran before the load.
+	// (An older state keeps the ones set at init, and VBLANK's from __DisplayDoState.)
+	if (s >= 3) {
+		Do(p, entryCycles_);
+		Do(p, exitCycles_);
 	}
 	if (p.mode == p.MODE_READ && (intrNumber < 0 || intrNumber >= PSP_NUMBER_INTERRUPTS)) {
 		ERROR_LOG(Log::sceIntc, "Savestate failure: invalid interrupt handler %d", intrNumber);
@@ -802,12 +809,13 @@ static u32 sceKernelMemcpy(u32 dst, u32 src, u32 size) {
 	gpu->NotifyVideoCopy(dst, src, size);
 
 	// Technically should crash if these are invalid and size > 0...
-	if (!skip && Memory::IsValidAddress(dst) && Memory::IsValidAddress(src) && Memory::IsValidAddress(dst + size - 1) && Memory::IsValidAddress(src + size - 1))  {
+	// Checking just the two ends isn't enough: a range can start and end in valid memory with a gap in between.
+	if (!skip && size != 0 && Memory::IsValidRange(dst, size) && Memory::IsValidRange(src, size)) {
 		u8 *dstp = Memory::GetPointerWriteUnchecked(dst);
 		const u8 *srcp = Memory::GetPointerUnchecked(src);
 
 		// If it's non-overlapping, just do it in one go.
-		if (dst + size < src || src + size < dst) {
+		if ((u64)dst + size < src || (u64)src + size < dst) {
 			memcpy(dstp, srcp, size);
 		} else {
 			// Try to handle overlapped copies with similar properties to hardware, just in case.
@@ -891,7 +899,6 @@ static int sysclib_strcmp(u32 dst, u32 src) {
 }
 
 static u32 sysclib_strcpy(u32 dst, u32 src) {
-	ERROR_LOG(Log::sceKernel, "Untested sysclib_strcpy(dest=%08x, src=%08x)", dst, src);
 	if (Memory::IsValidNullTerminatedString(src)) {
 		const char *srcp = Memory::GetCharPointerUnchecked(src);
 		// Note: the destination has to fit the whole string. IsValidAddress would only check one byte.
@@ -973,7 +980,7 @@ static u32 sysclib_memset(u32 destAddr, int data, int size) {
 		memset(Memory::GetPointerWriteUnchecked(destAddr), data, size);
 	}
 	NotifyMemInfo(MemBlockFlags::WRITE, destAddr, size, "KernelMemset");
-	return hleLogVerbose(Log::sceKernel, 0);
+	return hleLogVerbose(Log::sceKernel, destAddr);
 }
 
 static int sysclib_strstr(u32 s1, u32 s2) {

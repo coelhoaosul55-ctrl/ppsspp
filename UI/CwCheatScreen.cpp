@@ -25,6 +25,8 @@
 #include "Common/File/FileUtil.h"
 #include "Common/Net/HTTPClient.h"
 #include "Common/StringUtils.h"
+#include "Common/Thread/Promise.h"
+#include "Common/Thread/ThreadManager.h"
 #include "Common/System/System.h"
 #include "Common/System/Request.h"
 #include "Common/UI/ScreenManager.h"
@@ -50,6 +52,66 @@ constexpr char g_cheatDBListUrl[] = "https://metadata.ppsspp.org/cheats.json";
 static Path GetGlobalCheatFilePath() {
 	return GetSysDirectory(DIRECTORY_CHEATS) / "cheat.db";
 }
+
+// Shows what a cheat does: each operation next to the lines it comes from.
+class CheatInfoScreen : public UI::PopupScreen {
+public:
+	CheatInfoScreen(const CheatFileInfo &info) : UI::PopupScreen(info.name, T(I18NCat::DIALOG, "Back")), info_(info) {}
+
+	const char *tag() const override { return "CheatInfo"; }
+
+protected:
+	UI::Size PopupWidth() const override { return 900; }
+	bool ShowButtons() const override { return true; }
+
+	void CreatePopupContents(UI::ViewGroup *parent) override {
+		using namespace UI;
+
+		// With a game running, addresses say where they are, and writes into code show the instructions.
+		std::vector<CheatDisasmLine> disasm;
+		if (PSP_IsInited()) {
+			const CheatDisasmContext context = CheatDisasmContextForGame();
+			disasm = DisassembleCheat(info_.lines, info_.format, &context);
+		} else {
+			disasm = DisassembleCheat(info_.lines, info_.format);
+		}
+
+		// The weight gives the list what's left of the popup after the title and buttons, so it scrolls.
+		ScrollView *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+		LinearLayout *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+		content->SetSpacing(4.0f);
+
+		const char *prefix = info_.format == CheatCodeFormat::PSPAR ? "_M" : "_L";
+		for (const CheatDisasmLine &line : disasm) {
+			LinearLayout *row = content->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+
+			std::string raw;
+			for (int i = line.firstLine; i < line.firstLine + line.numLines && i < (int)info_.lines.size(); i++) {
+				if (!raw.empty()) {
+					raw += '\n';
+				}
+				raw += StringFromFormat("%s 0x%08X 0x%08X", prefix, info_.lines[i].part1, info_.lines[i].part2);
+			}
+			TextView *rawView = row->Add(new TextView(raw, new LinearLayoutParams(270.0f, WRAP_CONTENT)));
+			rawView->SetTextSize(TextSize::Small);
+			rawView->SetTextColor(0x90FFFFFF);
+
+			LinearLayout *right = row->Add(new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f, Margins(line.depth * 24, 0, 0, 0))));
+			right->Add(new TextView(line.text, FLAG_WRAP_TEXT, false, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+			for (const std::string &where : line.where) {
+				TextView *whereView = right->Add(new TextView(where, FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(16, 0, 0, 0))));
+				whereView->SetTextColor(0xB0FFFFFF);
+			}
+			for (const std::string &note : line.notes) {
+				TextView *noteView = right->Add(new TextView(note, FLAG_WRAP_TEXT, true, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(16, 0, 0, 0))));
+				noteView->SetTextColor(0xFFFFD080);
+			}
+		}
+	}
+
+private:
+	CheatFileInfo info_;
+};
 
 struct CheatDatabaseDownloadInfo {
 	std::string name;
@@ -113,7 +175,7 @@ private:
 	std::vector<CheatDatabaseDownloadInfo> cheatDbs_;
 };
 
-CwCheatDownloadPopupScreen::CwCheatDownloadPopupScreen() : PopupScreen(T(I18NCat::DIALOG, "Back")) {
+CwCheatDownloadPopupScreen::CwCheatDownloadPopupScreen() : PopupScreen(T(I18NCat::CWCHEATS, "Download cheat database"), T(I18NCat::DIALOG, "Back")) {
 	cheatsRequest_ = g_DownloadManager.StartDownload(g_cheatDBListUrl, Path(), http::RequestFlags::KeepInMemory, nullptr, "cheatdblist");
 }
 
@@ -132,12 +194,19 @@ void CwCheatDownloadPopupScreen::CreatePopupContents(UI::ViewGroup *parent) {
 	using namespace UI;
 	auto cw = GetI18NCategory(I18NCat::CWCHEATS);
 
+	// The list of databases is downloaded, so it can be longer than the screen.
+	ScrollView *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+	PopupChoiceGroupList *content = scroll->Add(new PopupChoiceGroupList());
+	content->SetSpacing(12.0f);
+
 	if (File::Exists(GetGlobalCheatFilePath())) {
-		parent->Add(new NoticeView(NoticeLevel::WARN, cw->T("A cheat database already exists. Downloading a new one will overwrite it."), ""));
+		content->Add(new ChoiceGroup())->Add(new NoticeView(NoticeLevel::WARN, cw->T("A cheat database already exists. Downloading a new one will overwrite it."), ""));
 	}
 
+	ChoiceGroup *dbs = content->Add(new ChoiceGroup());
+
 	for (auto &db : cheatDbs_) {
-		parent->Add(new Choice(db.name + " - " + db.maintainer, ImageID("I_DOWNLOAD")))->OnClick.Add([this, url = db.url](UI::EventParams &) {
+		dbs->Add(new Choice(db.name + " - " + db.maintainer, ImageID("I_DOWNLOAD")))->OnClick.Add([this, url = db.url](UI::EventParams &) {
 			INFO_LOG(Log::CwCheats, "Chosen cheat database URL: %s", url.c_str());
 			chosenUrl_ = url;
 			TriggerFinish(DialogResult::DR_OK);
@@ -178,6 +247,7 @@ bool CwCheatScreen::TryLoadCheatInfo() {
 	if (File::ReadTextFileToString(engine_->CheatFilename(), &str)) {
 		fileCheckHash_ = XXH3_64bits(str.c_str(), str.size());
 	}
+	fileCheck_.reset();
 	fileCheckCounter_ = 0;
 
 	fileInfo_ = engine_->FileInfo(&parseErrors_);
@@ -340,10 +410,16 @@ void CwCheatScreen::CreateContentViews(UI::ViewGroup *parent) {
 			if (!prevIsTitle) {
 				rightColumn->Add(new Spacer(8.0f));
 			}
-			CheckBox *checkBox = rightColumn->Add(new CheckBox(&fileInfo_[i].enabled, fileInfo_[i].name));
+			LinearLayout *row = rightColumn->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+			CheckBox *checkBox = row->Add(new CheckBox(&fileInfo_[i].enabled, fileInfo_[i].name, "", new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
 			checkBox->OnClick.Add([=](UI::EventParams &) {
 				OnCheckBox((int)i);
 			});
+			Choice *infoButton = row->Add(new Choice(ImageID("I_INFO"), new LinearLayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity::G_VCENTER)));
+			infoButton->OnClick.Add([this, i](UI::EventParams &) {
+				screenManager()->push(new CheatInfoScreen(fileInfo_[i]));
+			});
+			row->SetRoundCorners();
 			prev = checkBox;
 			prevIsTitle = false;
 		}
@@ -362,17 +438,26 @@ void CwCheatScreen::update() {
 		}
 	}
 
-	if (fileCheckCounter_++ >= FILE_CHECK_FRAME_INTERVAL && engine_) {
-		// Check if the file has changed.  If it has, we'll reload.
-		std::string str;
-		if (File::ReadTextFileToString(engine_->CheatFilename(), &str)) {
-			uint64_t newHash = XXH3_64bits(str.c_str(), str.size());
-			if (newHash != fileCheckHash_) {
-				// This will update the hash.
-				RecreateViews();
-			}
+	// Check if the file has changed. If it has, we'll reload. The read happens on a worker thread,
+	// since it can be slow (Android content URIs).
+	if (fileCheck_ && fileCheck_->done) {
+		if (fileCheck_->read && fileCheck_->hash != fileCheckHash_) {
+			// This will update the hash.
+			RecreateViews();
 		}
+		fileCheck_.reset();
 		fileCheckCounter_ = 0;
+	} else if (!fileCheck_ && fileCheckCounter_++ >= FILE_CHECK_FRAME_INTERVAL && engine_) {
+		fileCheck_ = std::make_shared<FileCheck>();
+		g_threadManager.EnqueueTask(new IndependentTask(TaskType::IO_BLOCKING, TaskPriority::LOW,
+			[check = fileCheck_, path = engine_->CheatFilename()]() {
+			std::string str;
+			check->read = File::ReadTextFileToString(path, &str);
+			if (check->read) {
+				check->hash = XXH3_64bits(str.c_str(), str.size());
+			}
+			check->done = true;
+		}));
 	}
 
 	if (downloadRequest_ && downloadRequest_->Done()) {
@@ -543,7 +628,10 @@ bool CwCheatScreen::ImportCheats(const Path &cheatFile, int *cheatsFound) {
 			title.push_back(line);
 		} else if (parseCheatEntry && ((line[0] == '_' && (line[1] == 'C' || line[1] == 'L' || line[1] == 'M')) || line[0] == '/' || line[0] == '#')) {
 			newList.push_back(line);
-			(*cheatsFound)++;
+			// Only the name lines count, the rest are a cheat's codes and comments.
+			if (line[0] == '_' && line[1] == 'C') {
+				(*cheatsFound)++;
+			}
 		}
 	}
 	fclose(in);
@@ -670,6 +758,7 @@ bool CwCheatScreen::RebuildCheatFile(int index) {
 		uint64_t newHash = XXH3_64bits(str.c_str(), str.size());
 		fileCheckHash_ = newHash;
 	}
+	fileCheck_.reset();
 
 	// Cheats will need to be reparsed now.
 	g_Config.bReloadCheats = true;

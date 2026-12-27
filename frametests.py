@@ -31,6 +31,7 @@ import subprocess
 import platform
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 # test.py-style candidate paths for the headless binary, relative to the
@@ -64,13 +65,15 @@ STATUS_ERROR = "ERROR"
 def find_headless(config_dir, config_path):
     """Locate the PPSSPPHeadless binary. The config headlessPath wins, then
     the PPSSPP_HEADLESS env var, then candidate paths (newest by mtime)."""
-    candidates = []
     if config_path:
         p = Path(config_path)
-        candidates.append(p if p.is_absolute() else config_dir / p)
+        p = p if p.is_absolute() else config_dir / p
+        if p.is_file():
+            return p.resolve()
     env_path = os.environ.get("PPSSPP_HEADLESS")
-    if env_path:
-        candidates.append(Path(env_path))
+    if env_path and Path(env_path).is_file():
+        return Path(env_path).resolve()
+    candidates = []
     for pattern in HEADLESS_CANDIDATES:
         candidates.extend(Path(m) for m in glob.glob(pattern))
     found = [c.resolve() for c in candidates if c.is_file()]
@@ -160,9 +163,12 @@ def run_test(headless, dump_path, variant_args, ref_path, actual_path, diff_path
 class AdbDevice:
     """An Android device running ppsspp_headless over adb, from a directory under /data/local/tmp."""
 
+    BATCH = 100
+
     def __init__(self, serial, device_dir):
         self.serial = serial
         self.dir = device_dir.rstrip("/")
+        self.description = ""
 
     def adb(self, *args, timeout=None, check=True):
         cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + list(args)
@@ -175,20 +181,83 @@ class AdbDevice:
     def shell(self, command, timeout=None, check=True):
         return self.adb("shell", command, timeout=timeout, check=check)
 
-    def setup(self, binary, assets_dir, test_root):
-        """Push the binary, the assets and the dumps. --sync skips files that are already there."""
+    def setup(self, binary, assets_dir, test_root, dumps=None):
+        """Push the binary, the assets and the dumps (all of them, or only the dumps listed). --sync skips
+        files that are already there."""
         self.shell("mkdir -p %s" % shlex.quote(self.dir))
         self.adb("push", str(binary), self.dir + "/ppsspp_headless")
         self.shell("chmod 755 %s/ppsspp_headless" % shlex.quote(self.dir))
         self.adb("push", "--sync", str(assets_dir) + "/.", self.dir + "/assets")
-        self.adb("push", "--sync", str(test_root) + "/.", self.dir + "/dumps")
+        if dumps is None:
+            self.adb("push", "--sync", str(test_root) + "/.", self.dir + "/dumps")
+        else:
+            by_dir = {}
+            for d in dumps:
+                by_dir.setdefault(d.parent.relative_to(test_root).as_posix(), []).append(str(d))
+            for rel_dir, files in sorted(by_dir.items()):
+                remote = self.dir + "/dumps" + ("" if rel_dir == "." else "/" + rel_dir)
+                self.shell("mkdir -p %s" % shlex.quote(remote))
+                # In chunks, to stay well under the Windows command line limit.
+                for i in range(0, len(files), 50):
+                    self.adb("push", "--sync", *files[i:i + 50], remote)
         self.shell("rm -rf %s/shots && mkdir -p %s/shots" % (shlex.quote(self.dir), shlex.quote(self.dir)))
         model = self.shell("getprop ro.product.model").stdout.strip()
         soc = self.shell("getprop ro.soc.model", check=False).stdout.strip()
         # SurfaceFlinger names the GPU, except where it reports its own render engine instead (Samsung's Skia).
         gles = self.shell("dumpsys SurfaceFlinger | grep GLES", check=False).stdout.strip()
         gpu = next((l.strip() for l in gles.splitlines() if re.search(r"Adreno|Mali|Immortalis|PowerVR|Xclipse", l)), "")
-        return ", ".join(s for s in (model, soc, gpu) if s)
+        self.description = ", ".join(s for s in (model, soc, gpu) if s)
+        return self.description
+
+    def run_batch(self, variant, variant_args, sources, timeout, local_dir, log):
+        """Render sources (dump paths relative to the device directory, or http:// URLs) with variant_args,
+        many to a process. Screenshots end up in local_dir as the names headless gives them in
+        --screenshot-dir: <source>.png, or <file name>.png for a URL. Returns {source: (status, ms,
+        shader errors)} from headless's --results. A dump that crashes the process ends its batch, and the
+        rest go into the next one."""
+        import tempfile
+        q = shlex.quote
+        remote_shots = "shots/" + variant
+        results = {}
+        pending = list(sources)
+        local_dir.mkdir(parents=True, exist_ok=True)
+        while pending:
+            batch = pending[:self.BATCH]
+            print("  %s %s: %d dumps left, running a batch of %d..." % (self.serial or "device", variant, len(pending), len(batch)))
+            with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8", newline="\n") as f:
+                f.write("\n".join(batch) + "\n")
+            self.adb("push", f.name, self.dir + "/list.txt")
+            os.unlink(f.name)
+            self.shell("cd %s && rm -rf %s results.txt && mkdir -p %s" % (q(self.dir), q(remote_shots), q(remote_shots)))
+            command = "cd %s && ./ppsspp_headless %s --timeout-wall=%g --screenshot-dir=%s --results=results.txt @list.txt" % (
+                q(self.dir), " ".join(q(a) for a in variant_args), timeout, q(remote_shots))
+            try:
+                proc = self.shell(command, timeout=timeout * len(batch) + 60, check=False)
+                log.append(proc.stdout)
+            except subprocess.TimeoutExpired:
+                self.shell("pkill -f ppsspp_headless", check=False)
+                log.append("batch timed out on the device\n")
+            self.adb("pull", self.dir + "/" + remote_shots + "/.", str(local_dir), check=False)
+            done = []
+            with tempfile.TemporaryDirectory() as tmp:
+                local_results = os.path.join(tmp, "results.txt")
+                if self.adb("pull", self.dir + "/results.txt", local_results, check=False).returncode == 0:
+                    with open(local_results, encoding="utf-8", errors="replace") as f:
+                        for line in f:
+                            parts = line.rstrip("\n").split("\t")
+                            if len(parts) == 4:
+                                results[parts[0]] = (parts[1], int(parts[2]), int(parts[3]))
+                                done.append(parts[0])
+            finished = [s for s in batch if s in done]
+            if not finished:
+                # The first one took the process down; skip it.
+                pending = pending[1:]
+                continue
+            last = batch.index(finished[-1])
+            # Everything up to the last one that finished had its turn. Of the rest, the first one is what
+            # ended the batch.
+            pending = batch[last + 2:] + pending[len(batch):] if last + 1 < len(batch) else pending[len(batch):]
+        return results
 
 
 class IosDevice:
@@ -241,11 +310,11 @@ class IosDevice:
         self.device = candidates[0][0]
         return candidates[0][1]
 
-    def setup(self, app, test_root, sync_dumps):
+    def setup(self, app, test_root, sync_dumps, dumps=None):
         desc = self.find_device()
         self.devicectl("device", "install", "app", "--device", self.device, str(app), timeout=600)
         if sync_dumps:
-            self.sync_dumps(test_root)
+            self.sync_dumps(test_root, dumps)
         return desc
 
     def remote_files(self, subdirectory):
@@ -261,16 +330,17 @@ class IosDevice:
                 files = json.load(f)["result"]["files"]
         return {f["relativePath"]: f["metadata"]["size"] for f in files if not f["resources"]["isDirectory"]}
 
-    def sync_dumps(self, test_root):
-        """Copy the dumps that aren't on the device already (by name and size). Nothing is ever deleted:
-        devicectl can't, and its --remove-existing-content empties all of Documents. Dumps left over from
-        another test set do no harm, since only the ones asked for run."""
+    def sync_dumps(self, test_root, dumps=None):
+        """Copy the dumps (all of them, or only those listed) that aren't on the device already (by name and
+        size). Nothing is ever deleted: devicectl can't, and its --remove-existing-content empties all of
+        Documents. Dumps left over from another test set do no harm, since only the ones asked for run."""
         remote = self.remote_files("Documents/dumps")
-        local = {p.relative_to(test_root).as_posix(): p.stat().st_size for p in test_root.rglob("*") if p.is_file()}
+        files = dumps if dumps is not None else [p for p in test_root.rglob("*") if p.is_file()]
+        local = {p.relative_to(test_root).as_posix(): p.stat().st_size for p in files}
         changed = sorted(rel for rel, size in local.items() if remote.get(rel) != size)
         if not changed:
             print("The dumps are already on the device.")
-        elif len(changed) > 20:
+        elif len(changed) > 20 and dumps is None:
             # Each copy costs a second or so, so many files go faster as one folder.
             print("Copying all %d files under %s (%d new or changed)..." % (len(local), test_root, len(changed)))
             self.devicectl("device", "copy", "to", *self.container_args(), "--source", str(test_root),
@@ -320,6 +390,188 @@ class IosDevice:
             pending = batch[last + 2:] + pending[len(batch):] if last + 1 < len(batch) else pending[len(batch):]
 
 
+class LegacyIosDevice:
+    """An iPhone or iPad on iOS 15 or 16, which devicectl doesn't support, driven with libimobiledevice
+    (brew install libimobiledevice ideviceinstaller). idevicedebug launches the app with arguments once the
+    iOS version's developer disk image is mounted (--ios-ddi). Without one, the arguments go in
+    Documents/ios-args.txt and someone taps the app on the device (see ios/HeadlessMain.mm); then one
+    launch renders every dump left of a variant, and a dump that crashes the app needs another tap."""
+
+    BUNDLE_ID = IosDevice.BUNDLE_ID
+
+    def __init__(self, device, ddi=None):
+        self.device = device
+        self.ddi = ddi
+        self.can_launch = False
+
+    @staticmethod
+    def find(device):
+        """The UDID of the only connected device (or the one asked for) if it runs iOS 15 or 16, else None."""
+        try:
+            udids = subprocess.run(["idevice_id", "-l"], stdout=subprocess.PIPE, text=True, timeout=30).stdout.split()
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if device:
+            udids = [u for u in udids if u == device]
+        if len(udids) != 1:
+            return None
+        version = subprocess.run(["ideviceinfo", "-u", udids[0], "-k", "ProductVersion"], stdout=subprocess.PIPE,
+                                 text=True, timeout=30).stdout.strip()
+        try:
+            major = int(version.split(".")[0])
+        except ValueError:
+            return None
+        return udids[0] if major < 17 else None
+
+    def afc(self, *args, timeout=600, input=None):
+        """An afcclient command on the app's container. It exits with 0 whatever happens, so callers check
+        the result."""
+        cmd = ["afcclient", "-u", self.device, "--container", self.BUNDLE_ID, "--"] + list(args)
+        return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, input=input,
+                              text=True, encoding="utf-8", errors="replace").stdout
+
+    def remote_files(self, path):
+        """{name: size} of the files directly in path (relative to the container)."""
+        files = {}
+        for line in self.afc("ls", "-l", path).splitlines():
+            # -rw-r--r--    1 mobile mobile   12875776 06 Aug 2024 17:11:05 name
+            parts = line.split(None, 9)
+            if len(parts) == 10 and parts[0].startswith("-"):
+                files[parts[9]] = int(parts[4])
+        return files
+
+    def get_text(self, path):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            local = os.path.join(tmp, "file")
+            self.afc("get", path, local)
+            if not os.path.exists(local):
+                return None
+            with open(local, "r", encoding="utf-8", errors="replace") as f:
+                return f.read()
+
+    def setup(self, app, test_root, sync_dumps, dumps=None):
+        proc = subprocess.run(["ideviceinstaller", "-u", self.device, "install", str(app)], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=600)
+        if "Complete" not in proc.stdout:
+            raise RuntimeError("ideviceinstaller failed:\n" + proc.stdout)
+        self.can_launch = self.mount_ddi(self.ddi)
+        if not self.can_launch:
+            print("No developer disk image is mounted (see --ios-ddi), so each launch waits for a tap on the device.")
+        if sync_dumps:
+            self.sync_dumps(test_root, dumps)
+        name = subprocess.run(["ideviceinfo", "-u", self.device, "-k", "ProductType"], stdout=subprocess.PIPE, text=True).stdout.strip()
+        version = subprocess.run(["ideviceinfo", "-u", self.device, "-k", "ProductVersion"], stdout=subprocess.PIPE, text=True).stdout.strip()
+        return "%s, iOS %s (libimobiledevice)" % (name, version)
+
+    def sync_dumps(self, test_root, dumps=None):
+        """Copy the dumps that aren't on the device already (by name and size). Only a flat folder."""
+        remote = self.remote_files("Documents/dumps")
+        files = dumps if dumps is not None else [p for p in test_root.iterdir() if p.is_file()]
+        changed = sorted(p for p in files if remote.get(p.name) != p.stat().st_size)
+        if not changed:
+            print("The dumps are already on the device.")
+            return
+        print("Copying %d new or changed dumps..." % len(changed))
+        # One afcclient session for all of them, with the commands on stdin. Dump names have no quotes.
+        commands = ["mkdir Documents/dumps"] + ['put "%s" "Documents/dumps/%s"' % (p, p.name) for p in changed] + ["quit"]
+        cmd = ["afcclient", "-u", self.device, "--container", self.BUNDLE_ID]
+        subprocess.run(cmd, input="\n".join(commands) + "\n", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       text=True, timeout=7200)
+
+    def mount_ddi(self, ddi):
+        """Whether a developer disk image is mounted, after mounting ddi (a DeveloperDiskImage.dmg with its
+        .signature next to it) if none is and it's given. With one, idevicedebug can launch the app."""
+        def mounted():
+            out = subprocess.run(["ideviceimagemounter", "-u", self.device, "list"], stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, timeout=60).stdout
+            return "ImageSignature[" in out and "ImageSignature[0]" not in out
+        if mounted():
+            return True
+        if not ddi:
+            return False
+        proc = subprocess.run(["ideviceimagemounter", "-u", self.device, "mount", ddi, ddi + ".signature"],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+        if not mounted():
+            raise RuntimeError("Couldn't mount %s:\n%s" % (ddi, proc.stdout))
+        return True
+
+    def wait_for_tap(self, args, timeout, remote_shots):
+        """Leave args for the app, and wait until someone has tapped it and it's done (or crashed)."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ios-args.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(args) + "\n")
+            self.afc("rm", "Documents/ios-exit.txt")
+            self.afc("put", path, "Documents/ios-args.txt")
+        print("  Tap PPSSPPHeadless on the device to start them.", flush=True)
+        started = False
+        last_count = -1
+        last_change = time.time()
+        while True:
+            time.sleep(10)
+            if not started:
+                if "ios-args.txt" in self.remote_files("Documents"):
+                    continue
+                started = True
+                print("  Started.", flush=True)
+                last_change = time.time()
+            if self.get_text("Documents/ios-exit.txt") is not None:
+                break
+            count = len(self.remote_files("Documents/%s/dumps" % remote_shots))
+            if count != last_count:
+                if count // 50 != last_count // 50:
+                    print("  %d screenshots" % count, flush=True)
+                last_count = count
+                last_change = time.time()
+            elif time.time() - last_change > timeout + 60:
+                print("  No progress for %d s, so the app must have crashed." % (timeout + 60), flush=True)
+                break
+        return self.get_text("Documents/ios-log.txt") or "(no log)\n"
+
+    def run_batch(self, variant, variant_args, rels, timeout, local_dir, log):
+        """Like IosDevice.run_batch. With a developer disk image mounted, idevicedebug launches the app;
+        without, each launch waits for a tap and takes every dump left."""
+        import tempfile
+        # So that screenshots from an earlier run can't stand in for missing ones.
+        self.afc("rm", "-r", "Documents/shots/" + variant, input="y\n")
+        pending = list(rels)
+        launch = 0
+        while pending:
+            batch = pending[:IosDevice.BATCH] if self.can_launch else pending
+            # A folder per launch, so that each fetch only gets the new screenshots.
+            remote_shots = "shots/%s/%d" % (variant, launch)
+            launch += 1
+            args = list(variant_args) + ["--timeout-wall=%g" % timeout, "--screenshot-dir=" + remote_shots] + [
+                "dumps/" + r.as_posix() for r in batch]
+            print("  %s: %d dumps left, launching a batch of %d..." % (variant, len(pending), len(batch)), flush=True)
+            if self.can_launch:
+                try:
+                    proc = subprocess.run(["idevicedebug", "-u", self.device, "run", self.BUNDLE_ID, "--"] + args,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                          errors="replace", timeout=timeout * len(batch) + 60)
+                    log.append(proc.stdout)
+                except subprocess.TimeoutExpired:
+                    log.append("idevicedebug timed out\n")
+                    subprocess.run(["idevicedebug", "-u", self.device, "kill", self.BUNDLE_ID], timeout=60)
+            else:
+                log.append(self.wait_for_tap(args, timeout, remote_shots))
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = os.path.join(tmp, "shots")
+                self.afc("get", "-r", "Documents/" + remote_shots, dest, timeout=1800)
+                if os.path.isdir(dest):
+                    shutil.copytree(dest, str(local_dir), dirs_exist_ok=True)
+            done = [r for r in batch if (local_dir / "dumps" / (r.as_posix() + ".png")).exists()]
+            if not done:
+                # The first one took the app down (or every one of them failed); skip it.
+                pending = pending[1:]
+                continue
+            last = batch.index(done[-1])
+            # Everything up to the last one that rendered had its turn; the next one ended the launch.
+            pending = batch[last + 2:] + pending[len(batch):] if last + 1 < len(batch) else pending[len(batch):]
+
+
 def render_host(headless, host_args, dump_path, host_path, timeout, output_dir):
     """Render dump_path on the host with host_args, unless an earlier variant already did.
     Returns (output, error) where error is None or (status, timed_out, detail)."""
@@ -348,30 +600,27 @@ def compare_with_host(host_path, actual_path, diff_path, compare_args):
         area.sum(), blocks.sum(), blocks.size, bias[0], bias[1], bias[2])
 
 
-def run_side_by_side(headless, host_args, device, dump_path, rel, variant_args, host_path, actual_path, diff_path,
+def adb_side_by_side(headless, host_args, dump_path, shot_path, result, host_path, actual_path, diff_path,
                      timeout, output_dir, compare_args):
-    """Run one dump on the device, and compare its screenshot approximately (Tools/image_compare.py) with
-    the host's, rendered with host_args. The host render is shared by all variants of a dump.
+    """Compare a dump an Android device already rendered, in a batch, to shot_path, approximately
+    (Tools/image_compare.py) with the host's render (host_args, shared by all variants of a dump).
+    result is the dump's line from headless's --results, or None if it didn't finish.
     Returns (status, mse, output, timed_out, detail)."""
     output, error = render_host(headless, host_args, dump_path, host_path, timeout, output_dir)
     if error:
         return error[0], None, output, error[1], error[2]
-
-    shot = "%s/shots/shot.png" % device.dir
-    device.shell("rm -f %s" % shlex.quote(shot), check=False)
-    command = "cd %s && ./ppsspp_headless %s --screenshot-save=%s %s" % (
-        shlex.quote(device.dir), " ".join(shlex.quote(a) for a in variant_args), shlex.quote(shot),
-        shlex.quote("dumps/" + rel.as_posix()))
-    try:
-        proc = device.shell(command, timeout=timeout, check=False)
-        output += "\n=== device ===\n" + proc.stdout
-    except subprocess.TimeoutExpired:
-        device.shell("pkill -f ppsspp_headless", check=False)
-        return STATUS_FAIL, None, output, True, "timed out on the device"
-    if device.adb("pull", shot, str(actual_path), check=False).returncode != 0 or not actual_path.exists():
-        return STATUS_ERROR, None, output, False, "the device run produced no screenshot"
-
+    if result is None:
+        return STATUS_ERROR, None, output, False, "crashed on the device"
+    run_status, ms, shader_errors = result
+    output += "\n=== device ===\n%s in %d ms, %d shader compile errors\n" % (run_status, ms, shader_errors)
+    if not shot_path.exists():
+        return STATUS_ERROR, None, output, False, "the device run produced no screenshot (%s)" % run_status
+    shutil.copyfile(shot_path, actual_path)
     status, detail = compare_with_host(host_path, actual_path, diff_path, compare_args)
+    if shader_errors:
+        # A broken shader is a failure even where the picture happens to come out right.
+        status = STATUS_FAIL
+        detail = "%d shader compile errors%s" % (shader_errors, "; " + detail if detail else "")
     return status, None, output, False, detail
 
 
@@ -501,7 +750,13 @@ def main():
     parser.add_argument("--adb", nargs="?", const="", default=None, metavar="SERIAL",
                         help="Run each dump on an Android device over adb, and compare its screenshot approximately "
                              "(Tools/image_compare.py) with the host's Vulkan render instead of with the references. "
-                             "SERIAL picks a device when several are connected")
+                             "SERIAL picks a device when several are connected, and SERIAL,SERIAL,... runs on all of "
+                             "them at once, each a variant of its own")
+    parser.add_argument("--serve", action="store_true",
+                        help="With --adb: stream the dumps to the device over HTTP (Tools/serve_games.py, through adb "
+                             "reverse) instead of copying them")
+    parser.add_argument("--sample", type=int, default=0, metavar="N",
+                        help="Run only N of the dumps, picked at random (the same N each time)")
     parser.add_argument("--device-headless", default="android/libs/arm64-v8a/ppsspp_headless",
                         help="With --adb: the Android headless binary to push (default: android/libs/arm64-v8a/ppsspp_headless)")
     parser.add_argument("--device-dir", default="/data/local/tmp/ppsspp-frametests",
@@ -511,11 +766,17 @@ def main():
                              "(see docs/frametest.md). DEVICE (UDID or name) picks one when several are connected")
     parser.add_argument("--ios-app", default="build-ios-headless/Release-iphoneos/PPSSPPHeadless.app",
                         help="With --ios: the app to install (default: build-ios-headless/Release-iphoneos/PPSSPPHeadless.app)")
+    parser.add_argument("--ios-ddi", default=os.environ.get("PPSSPP_IOS_DDI", ""), metavar="DMG",
+                        help="With --ios on iOS 15 or 16: the DeveloperDiskImage.dmg (with its .signature next to it) to mount "
+                             "if none is, so the app can be launched without a tap (default: $PPSSPP_IOS_DDI)")
     parser.add_argument("--no-sync", action="store_true",
                         help="With --ios: don't copy the dumps over, they're already on the device")
     parser.add_argument("--host-args", default="--graphics=vulkan --dump-compat",
                         help="With --adb or --ios: how the host renders the reference each device run is compared with "
                              "(default: --graphics=vulkan --dump-compat)")
+    parser.add_argument("--jobs", "-j", type=int, default=1,
+                        help="How many dumps to render at once on the host (default: 1). Each is its own headless "
+                             "process, so a large set goes about that many times faster. Not with --adb or --ios")
     parser.add_argument("--variants", default="",
                         help="Variants to run, as name=args pairs separated by commas, replacing the config's "
                              "(default with --adb: vulkan=--graphics=vulkan --dump-compat,gl=--graphics=gles --dump-compat)")
@@ -544,7 +805,9 @@ def main():
         # iOS is Vulkan (MoltenVK) only.
         args.variants = "vulkan=--graphics=vulkan --dump-compat"
     if args.variants:
-        raw_variants = dict(v.split("=", 1) for v in args.variants.split(","))
+        # Split only at a comma that starts the next name=, so that an option can take a comma list
+        # (--ignore-gpu-bugs=A,B).
+        raw_variants = dict(v.split("=", 1) for v in re.split(r",(?=[\w.-]+=)", args.variants))
     if not raw_variants:
         print("ERROR: no variants defined in %s" % config_path, file=sys.stderr)
         return 2
@@ -583,10 +846,16 @@ def main():
     if args.filter:
         filter_lower = args.filter.lower()
         dumps = [d for d in dumps if filter_lower in str(d.relative_to(test_root)).lower()]
+    if args.sample and args.sample < len(dumps):
+        import random
+        dumps = sorted(random.Random(1).sample(dumps, args.sample))
+    # Only some of the dumps, so only those need copying.
+    some_dumps = bool(args.filter or args.sample)
 
-    device = None
+    devices = []
     ios = None
     compare_args = None
+    server = None
     if args.adb is not None or args.ios is not None:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "Tools"))
         import image_compare
@@ -597,10 +866,11 @@ def main():
         if not ios_app.is_dir():
             print("ERROR: iOS headless app not found: %s" % ios_app, file=sys.stderr)
             return 2
-        ios = IosDevice(args.ios)
+        legacy = LegacyIosDevice.find(args.ios)
+        ios = LegacyIosDevice(legacy, args.ios_ddi) if legacy else IosDevice(args.ios)
         print("Installing %s%s..." % (ios_app, "" if args.no_sync else " and copying the dumps"))
         try:
-            print("Device: %s" % ios.setup(ios_app, test_root, not args.no_sync))
+            print("Device: %s" % ios.setup(ios_app, test_root, not args.no_sync, dumps if args.filter else None))
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             print("ERROR: %s" % e, file=sys.stderr)
             return 2
@@ -609,18 +879,48 @@ def main():
         if not device_headless.is_file():
             print("ERROR: Android headless binary not found: %s" % device_headless, file=sys.stderr)
             return 2
-        device = AdbDevice(args.adb, args.device_dir)
-        print("Pushing %s, assets and dumps to %s..." % (device_headless, device.dir))
-        try:
-            print("Device: %s" % device.setup(device_headless, Path(__file__).resolve().parent / "assets", test_root))
-        except (RuntimeError, OSError) as e:
-            print("ERROR: %s" % e, file=sys.stderr)
-            return 2
+        devices = [AdbDevice(serial, args.device_dir) for serial in (args.adb.split(",") if args.adb else [""])]
+        for device in devices:
+            what = "no dumps (they're served)" if args.serve else "%d dumps" % len(dumps) if some_dumps else "all dumps"
+            print("Pushing %s, assets and %s to %s%s..." % (
+                device_headless, what, device.dir, " on " + device.serial if device.serial else ""))
+            try:
+                print("Device: %s" % device.setup(device_headless, Path(__file__).resolve().parent / "assets", test_root,
+                                                  [] if args.serve else dumps if some_dumps else None))
+            except (RuntimeError, OSError) as e:
+                print("ERROR: %s" % e, file=sys.stderr)
+                return 2
+        if args.serve:
+            import http.server
+            import threading
+            import serve_games
+            dirs = sorted({str(d.parent) for d in dumps})
+            names = [d.name for d in dumps]
+            if len(set(names)) != len(names):
+                print("ERROR: --serve serves dumps by file name, and some in different folders share one", file=sys.stderr)
+                return 2
+            serve_games.Handler.dirs = dirs
+            serve_games.Handler.quiet = True
+            # A port of its own, as other runs may be serving too.
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), serve_games.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            port = server.server_address[1]
+            for device in devices:
+                device.adb("reverse", "tcp:%d" % port, "tcp:%d" % port)
+            print("Serving the dumps on port %d" % port)
+        # With several devices, each one's variants are variants of their own.
+        device_variants = {}
+        for device in devices:
+            for key, v in variants.items():
+                name = "%s-%s" % (device.serial, key) if len(devices) > 1 else key
+                device_variants[name] = dict(v, device=device)
+        variants = device_variants
 
     log_dir = output_root / "logs"
     diff_dir = output_root / "diffs"
     actual_dir = output_root / "actuals"
     generated_dir = output_root / "generated"
+    shutil.rmtree(output_root / "ref", ignore_errors=True)
     for d in (log_dir, diff_dir, actual_dir, generated_dir):
         d.mkdir(parents=True, exist_ok=True)
 
@@ -652,6 +952,83 @@ def main():
             ios.run_batch(variant, vinfo["args"], rels, timeout, ios_shots / variant, log)
             ios_logs[variant] = "".join(log)
 
+    # Android too, each device on a thread of its own.
+    adb_shots = output_root / "adb-shots"
+    adb_results = {}
+
+    def adb_source(dump):
+        if server:
+            return "http://127.0.0.1:%d/%s" % (server.server_address[1], urllib.parse.quote(dump.name))
+        return "dumps/" + dump.relative_to(test_root).as_posix()
+
+    def adb_shot_path(dump, variant):
+        if server:
+            # headless names a URL's screenshot by the file name alone.
+            return adb_shots / variant / (dump.name + ".png")
+        return adb_shots / variant / "dumps" / (dump.relative_to(test_root).as_posix() + ".png")
+
+    if devices:
+        import threading
+        shutil.rmtree(adb_shots, ignore_errors=True)
+        sources = [adb_source(d) for d in dumps]
+
+        def run_device(device):
+            for variant, vinfo in variants.items():
+                if vinfo["device"] is device:
+                    adb_results[variant] = device.run_batch(variant, vinfo["args"], sources, timeout, adb_shots / variant, [])
+        threads = [threading.Thread(target=run_device, args=(device,)) for device in devices]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if server:
+            server.shutdown()
+            for device in devices:
+                device.adb("reverse", "--remove", "tcp:%d" % server.server_address[1], check=False)
+
+    def test_paths(dump, variant, vinfo):
+        rel_dir = dump.relative_to(test_root).parent
+        base = strip_dump_extensions(dump.name)
+        ref_path = ref_root / rel_dir / ("%s-%s.png" % (base, vinfo["compare_suffix"]))
+        if args.variants and not ref_path.exists():
+            # A variant from the command line is an experiment: its missing references go in the output
+            # directory, not among the real ones.
+            ref_path = output_root / "ref" / rel_dir / ref_path.name
+        actual_path = actual_dir / rel_dir / ("%s-%s.png" % (base, variant))
+        diff_path = diff_dir / rel_dir / ("%s-%s.png" % (base, variant))
+        log_path = log_dir / rel_dir / ("%s-%s.log" % (base, variant))
+        for p in (ref_path, actual_path, diff_path, log_path):
+            p.parent.mkdir(parents=True, exist_ok=True)
+        return ref_path, actual_path, diff_path, log_path
+
+    # With --jobs, the host renders ahead of the loop below, which then only reports. Each job has a working
+    # directory of its own, as headless drops its failure images in it.
+    prerendered = {}
+    if args.jobs > 1 and not ios and not devices:
+        import concurrent.futures
+        import threading
+        job_dirs = threading.local()
+        job_count = [0]
+        job_lock = threading.Lock()
+
+        def render(dump, variant, vinfo):
+            if not hasattr(job_dirs, "path"):
+                with job_lock:
+                    job_count[0] += 1
+                    job_dirs.path = output_root / "jobs" / str(job_count[0])
+                job_dirs.path.mkdir(parents=True, exist_ok=True)
+            ref_path, actual_path, diff_path, _ = test_paths(dump, variant, vinfo)
+            return run_test(headless, dump, vinfo["args"], ref_path, actual_path, diff_path, max_mse, timeout, job_dirs.path)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for dump in dumps:
+                for variant, vinfo in variants.items():
+                    ref_path = test_paths(dump, variant, vinfo)[0]
+                    # A missing reference is generated by its own variant, in order, in the loop below.
+                    if ref_path.exists():
+                        prerendered[(dump, variant)] = pool.submit(render, dump, variant, vinfo)
+        shutil.rmtree(output_root / "jobs", ignore_errors=True)
+
     for dump in dumps:
         rel = dump.relative_to(test_root)
         base = strip_dump_extensions(dump.name)
@@ -659,12 +1036,7 @@ def main():
         for variant, vinfo in variants.items():
             variant_args = vinfo["args"]
             generate_refs = vinfo["suffix"] == vinfo["compare_suffix"]
-            ref_path = ref_root / rel_dir / ("%s-%s.png" % (base, vinfo["compare_suffix"]))
-            actual_path = actual_dir / rel_dir / ("%s-%s.png" % (base, variant))
-            diff_path = diff_dir / rel_dir / ("%s-%s.png" % (base, variant))
-            log_path = log_dir / rel_dir / ("%s-%s.log" % (base, variant))
-            for p in (ref_path, actual_path, diff_path, log_path):
-                p.parent.mkdir(parents=True, exist_ok=True)
+            ref_path, actual_path, diff_path, log_path = test_paths(dump, variant, vinfo)
 
             remote_detail = None
             if ios:
@@ -674,13 +1046,16 @@ def main():
                 status, mse, output, timed_out, remote_detail = ios_side_by_side(
                     headless, shlex.split(args.host_args), dump, shot_path, ios_logs[variant], ref_path, actual_path,
                     diff_path, timeout, output_root, compare_args)
-            elif device:
+            elif devices:
                 # The host's screenshot is the reference, so the exact references aren't involved.
                 ref_path = output_root / "host" / rel_dir / ("%s.png" % base)
                 ref_path.parent.mkdir(parents=True, exist_ok=True)
-                status, mse, output, timed_out, remote_detail = run_side_by_side(
-                    headless, shlex.split(args.host_args), device, dump, rel, variant_args, ref_path, actual_path, diff_path,
+                status, mse, output, timed_out, remote_detail = adb_side_by_side(
+                    headless, shlex.split(args.host_args), dump, adb_shot_path(dump, variant),
+                    adb_results.get(variant, {}).get(adb_source(dump)), ref_path, actual_path, diff_path,
                     timeout, output_root, compare_args)
+            elif (dump, variant) in prerendered:
+                status, mse, output, timed_out = prerendered[(dump, variant)].result()
             elif not ref_path.exists() and not generate_refs:
                 status = STATUS_ERROR
                 mse = None

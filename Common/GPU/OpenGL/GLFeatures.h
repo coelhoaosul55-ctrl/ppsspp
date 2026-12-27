@@ -7,6 +7,8 @@
 #include <string>
 #include <cstdint>
 
+#include "ppsspp_config.h"
+
 // TODO: Replace with thin3d's vendor enum.
 enum {
 	GPU_VENDOR_NVIDIA = 1,
@@ -43,6 +45,8 @@ struct GLExtensions {
 	bool IsGLES;
 	bool IsCoreContext;
 	bool GLES3;  // true if the full OpenGL ES 3.0 is supported
+	// glBlitFramebuffer is callable (ES 3.0 core, or ARB_framebuffer_object). The NV variant is NV_framebuffer_blit.
+	bool blitFramebuffer;
 
 	int maxTextureSize;
 	int maxClipDistances;
@@ -96,6 +100,7 @@ struct GLExtensions {
 	bool EXT_unpack_subimage;  // always supported on desktop and ES3
 	bool EXT_shader_framebuffer_fetch;
 	bool EXT_gpu_shader4;
+	bool ARB_shader_bit_encoding;
 	bool EXT_blend_minmax;
 	bool EXT_framebuffer_object;
 	bool EXT_copy_image;
@@ -162,6 +167,15 @@ extern std::string g_all_egl_extensions;
 bool CheckGLExtensions();
 
 void SetGLCoreContext(bool flag);
+// Treat an OpenGL ES context as 2.0 whatever its version, to test the ES 2 paths on newer devices.
+void SetForceGLES2(bool flag);
 void ResetGLExtensions();
+
+#if PPSSPP_PLATFORM(SWITCH)
+// The Switch has no GLEW: resolves every GL entry point GLSwitch.h declares, through
+// the given GetProcAddress. Call with a context current, before CheckGLExtensions().
+typedef void (*GLSwitchProc)(void);
+void ResolveSwitchGLSymbols(GLSwitchProc (*getProcAddress)(const char *name));
+#endif
 
 std::string ApplyGLSLPrelude(const std::string &source, uint32_t stage);

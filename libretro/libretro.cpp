@@ -1,3 +1,6 @@
+#ifdef __SWITCH2__
+#include "Common/CodeBlock.h"
+#endif
 #include "ppsspp_config.h"
 #include "libretro/LibretroVR.h"
 #include <array>
@@ -129,6 +132,34 @@ namespace Libretro
 
    bool g_pendingBoot = false;
    std::string g_bootErrorString;
+
+   // Rumble: hand PPSSPP's emulated vibration (set by the CwCheat 0xA0/0xA1
+   // codes, which plugins can drive by writing to RAM) to the frontend.
+   static retro_rumble_interface rumble{};
+   static bool rumbleQueried = false;
+   static uint16_t rumbleSent[2] = { 0xFFFF, 0xFFFF };
+
+   static void SendRumble(unsigned motor, uint16_t strength) {
+      if (rumble.set_rumble_state && rumbleSent[motor] != strength) {
+         rumble.set_rumble_state(0, motor == 0 ? RETRO_RUMBLE_STRONG : RETRO_RUMBLE_WEAK, strength);
+         rumbleSent[motor] = strength;
+      }
+   }
+
+   static void UpdateRumble() {
+      if (!rumbleQueried) {
+         rumbleQueried = true;
+         if (!environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
+            rumble.set_rumble_state = nullptr;
+      }
+      SendRumble(0, sceCtrlGetLeftVibration());
+      SendRumble(1, sceCtrlGetRightVibration());
+   }
+
+   static void StopRumble() {
+      SendRumble(0, 0);
+      SendRumble(1, 0);
+   }
 
    static bool detectVsyncSwapInterval = false;
    static bool detectVsyncSwapIntervalOptShown = true;
@@ -525,6 +556,7 @@ extern int DefaultDepthRaster();
 
 static void check_variables(CoreParameter &coreParam)
 {
+
    check_dynamic_variables(coreParam);
 
    struct retro_variable var = {0};
@@ -660,6 +692,10 @@ static void check_variables(CoreParameter &coreParam)
       else
          g_Config.bEnableCheats = true;
    }
+
+   var.key = "ppsspp_cheats_refresh";
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      g_Config.iCwCheatRefreshIntervalMs = atoi(var.value);
 
    var.key = "ppsspp_psp_model";
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -1456,7 +1492,7 @@ namespace Libretro {
       // gotta do the backbuffer bind somewhere.
       using namespace Draw;
       if (draw) {
-         draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR}, "BackBuffer");
+         draw->BindFramebufferAsRenderTarget(draw->GetPrimarySwapchain(), {RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0xFF000000}, "BackBuffer");
       }
 
       if (gpu && draw) {
@@ -1665,6 +1701,7 @@ bool retro_load_game(const struct retro_game_info *game) {
 }
 
 void retro_unload_game(void) {
+   Libretro::StopRumble();
    if (Libretro::useEmuThread) {
       Libretro::EmuThreadStop();
    }
@@ -1861,6 +1898,7 @@ void retro_run(void) {
 
    // Process input.
    retro_input();
+   UpdateRumble();
 
    // The shared VR renderer's camera state is consumed by the emulation thread.
    if (useEmuThread && (Libretro::VRRequested() || Libretro::VRActive()))
@@ -2119,6 +2157,8 @@ bool System_GetPropertyBool(SystemProperty prop) {
 #if PPSSPP_PLATFORM(IOS)
       bool can_jit;
       return (environ_cb(RETRO_ENVIRONMENT_GET_JIT_CAPABLE, &can_jit) && can_jit);
+#elif defined(__SWITCH2__)
+      return Switch2JitAvailable();
 #else
       return true;
 #endif

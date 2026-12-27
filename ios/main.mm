@@ -253,6 +253,10 @@ float g_sideInsetsBottom = -1.0;
 
 static bool g_jitAvailable = true;
 
+// An iPad app that supports multitasking (no UIRequiresFullScreen) gets every orientation, even
+// full screen, so the rotation setting does nothing there.
+static bool g_canRestrictOrientation = true;
+
 static int g_iosVersionMajor;
 static std::string version;
 
@@ -275,6 +279,13 @@ std::string System_GetProperty(SystemProperty prop) {
 		}
 		case SYSPROP_DEVICE_MODEL:
 			return [UIDevice currentDevice].model.UTF8String;
+#if PPSSPP_PLATFORM(IOS_APP_STORE)
+		case SYSPROP_IAP_GOLD_PRICE:
+		{
+			NSString *price = [[IAPManager sharedIAPManager] goldPrice];
+			return price ? price.UTF8String : "";
+		}
+#endif
 		default:
 			return "";
 	}
@@ -426,7 +437,7 @@ bool System_GetPropertyBool(SystemProperty prop) {
 			return true;
 
 		case SYSPROP_CAN_RESTRICT_ORIENTATION:
-			return true;
+			return g_canRestrictOrientation;
 
 		case SYSPROP_CAN_GET_FREE_SPACE_FAST:
 			return false;
@@ -564,6 +575,11 @@ bool System_MakeRequest(SystemRequestType type, int requestId, const std::string
 		}
 		NSString *filename = [NSString stringWithUTF8String:param2.c_str()];
 		dispatch_async(dispatch_get_main_queue(), ^{
+			if (!sharedViewController) {
+				// Restarting.
+				g_requestManager.PostSystemFailure(requestId);
+				return;
+			}
 			[sharedViewController pickPhoto:filename requestId:requestId];
 		});
 		return true;
@@ -758,6 +774,10 @@ int main(int argc, char *argv[]) {
 	}
 
 	g_logManager.EnableOutput(LogOutput::Stdio);
+
+	if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+		g_canRestrictOrientation = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"UIRequiresFullScreen"] boolValue];
+	}
 
 #if PPSSPP_PLATFORM(IOS_APP_STORE) || PPSSPP_PLATFORM(TVOS)
 	g_jitAvailable = false;

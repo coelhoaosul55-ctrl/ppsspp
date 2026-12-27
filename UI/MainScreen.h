@@ -39,6 +39,10 @@ struct HighlightedBackground {
 	double endTime;
 };
 
+// Drops a launch from the menu that waits for an iCloud download, when another game starts. The
+// download carries on. Does nothing except on iOS.
+void DropCloudLaunch();
+
 class MainScreen : public UIBaseScreen {
 public:
 	MainScreen();
@@ -59,7 +63,7 @@ protected:
 
 	void CreateViews() override;
 	void CreateRecentTab();
-	GameBrowser *CreateBrowserTab(const Path &path, std::string_view title, std::string_view howToTitle, std::string_view howToUri, BrowseFlags browseFlags, int *viewMode, float *scrollPos);
+	GameBrowser *CreateBrowserTab(const Path &path, std::string_view title, std::string_view howToTitle, std::string_view howToUri, BrowseFlags browseFlags, int *viewMode, float *scrollPos, I18NCat titleCat = I18NCat::MAINMENU);
 	void CreateMainButtons(UI::LinearLayout *parent, bool vertical);
 
 	void DrawBackground(UIContext &dc) override;
@@ -80,6 +84,7 @@ protected:
 	void OnForums(UI::EventParams &e);
 	void OnDownloadUpgrade(UI::EventParams &e);
 	void OnAllowStorage(UI::EventParams &e);
+	void RefreshGamesTab();
 
 	UI::TabHolder *tabHolder_ = nullptr;
 
