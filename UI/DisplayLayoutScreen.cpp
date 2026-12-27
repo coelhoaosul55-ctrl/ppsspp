@@ -666,7 +666,7 @@ void RemasterScreen::CreateViews() {
 		new LinearLayoutParams(Margins(12, 6, 12, 6))));
 
 	// Shadows, sun light, shadow detail, shadow distance, reflection, blur.
-	auto preset = [this, panel, gr](const char *name, const std::array<int, 6> &v) {
+	auto preset = [this, panel, gr](const char *name, const std::array<int, 10> &v) {
 		panel->Add(new Choice(gr->T(name)))->OnClick.Add([this, v](UI::EventParams &) {
 			g_Config.iRemasterSunShadow = v[0];
 			g_Config.iRemasterSunLight = v[1];
@@ -674,12 +674,16 @@ void RemasterScreen::CreateViews() {
 			g_Config.iRemasterShadowDistance = v[3];
 			g_Config.iRemasterReflection = v[4];
 			g_Config.iRemasterDOF = v[5];
+			g_Config.iRemasterRelief = v[6];
+			g_Config.iRemasterLights = v[7];
+			g_Config.iRemasterModelShadow = v[8];
+			g_Config.iRemasterModelRelief = v[9];
 		});
 	};
-	preset("Preset: light", { 60, 0, 1, 90, 100, 0 });
-	preset("Preset: medium", { 70, 30, 2, 160, 100, 0 });
-	preset("Preset: pretty", { 75, 45, 3, 300, 100, 80 });
-	preset("Turn all off", { 0, 0, 2, 150, 0, 0 });
+	preset("Preset: light", { 60, 0, 1, 90, 100, 0, 0, 60, 0, 0 });
+	preset("Preset: medium", { 70, 30, 2, 160, 100, 0, 100, 100, 60, 60 });
+	preset("Preset: pretty", { 75, 45, 3, 300, 100, 80, 150, 130, 75, 90 });
+	preset("Turn all off", { 0, 0, 2, 150, 0, 0, 0, 0, 0, 0 });
 
 	auto slider = [panel, gr](const char *name, int *value, int lo, int hi, int step) {
 		panel->Add(new TextView(gr->T(name), new LinearLayoutParams(Margins(12, 10, 12, 0))));
@@ -696,7 +700,13 @@ void RemasterScreen::CreateViews() {
 	slider("Softness", &g_Config.iRemasterShadowSoftness, 0, 100, 5);
 	slider("Distance", &g_Config.iRemasterShadowDistance, 20, 400, 10);
 	slider("Detail (1 to 3)", &g_Config.iRemasterShadowDetail, 1, 3, 1);
+	slider("Character and vehicle shadows", &g_Config.iRemasterModelShadow, 0, 100, 5);
 	slider("Acne correction", &g_Config.iRemasterShadowBias, 0, 100, 5);
+	panel->Add(new ItemHeader(gr->T("Relief and lights")));
+	slider("Scenery relief", &g_Config.iRemasterRelief, 0, 300, 10);
+	slider("Character and vehicle relief", &g_Config.iRemasterModelRelief, 0, 300, 10);
+	slider("Shot and explosion light", &g_Config.iRemasterLights, 0, 300, 10);
+	slider("Light reach", &g_Config.iRemasterLightRadius, 4, 60, 2);
 	panel->Add(new ItemHeader(gr->T("Armor and distance")));
 	slider("Armor reflections", &g_Config.iRemasterReflection, 0, 200, 5);
 	slider("Distance blur", &g_Config.iRemasterDOF, 0, 200, 5);

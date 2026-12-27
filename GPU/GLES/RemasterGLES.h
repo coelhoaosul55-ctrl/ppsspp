@@ -16,7 +16,8 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 // Experimental "remaster" effects for the OpenGL ES backend: sun light and sun shadows on the scenery
-// and the models standing in it, glossy armor, and distance blur between the 3D scene and the HUD.
+// and the models standing in it, texture relief,
+// lights from shots and explosions, glossy armor, and distance blur between the 3D scene and the HUD.
 #pragma once
 
 #include <memory>
@@ -24,6 +25,7 @@
 
 #include "Common/GPU/thin3d.h"
 #include "Common/GPU/OpenGL/GLRenderManager.h"
+#include "GPU/ge_constants.h"
 #include "GPU/GLES/RemasterMap.h"
 
 class FramebufferManagerCommon;
@@ -31,14 +33,26 @@ struct LinkedShader;
 
 class RemasterGLES {
 public:
+	static constexpr int MAX_LIGHTS = 4;
+
 	// Called at the start of every flush, before anything is bound. verts is the raw PSP vertex data.
 	void OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount);
 	// Sets the per-draw uniforms of the shader that is about to draw.
 	void ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program);
 	void DeviceLost();
+	// Character and vehicle shadows need this draw's vertices decoded in normal memory.
+	bool WantsCaster() const;
+	// Takes the triangles of a model that is being drawn. positions points at the first vertex's position.
+	void AddCaster(GEPrimitiveType prim, const u8 *positions, int stride, const u16 *indices, int count);
 
 private:
 	enum class Receiver { NONE, SCENERY, MODEL };
+	// A bright effect seen in the scene, in world space.
+	struct Glow {
+		float pos[3];
+		float color[3];
+		float weight;
+	};
 
 	void LoadMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
@@ -46,6 +60,12 @@ private:
 	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool CreateObjects(Draw::DrawContext *draw);
 	void SunDirection(float out[3]) const;
+	void AddGlows(const uint8_t *verts, int vertexCount);
+	void SelectLights();
+	void BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	void SetLightView(const float lo[3], const float hi[3], const float *const axes[3], float out[16]) const;
+	void EraseShadowMap(Draw::DrawContext *draw);
+	void SunAxes(float right[3], float up[3], float sun[3]) const;
 
 	int sceneDraws_ = 0;
 	float proj_[16]{};
@@ -53,6 +73,13 @@ private:
 	float zCenter_ = 32767.0f;
 	float zScale_ = -32767.0f;
 
+	std::vector<Glow> glows_;   // Collected during this frame.
+	std::vector<Glow> lights_;  // Lighting this frame, from the previous one.
+	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
+	Draw::Framebuffer *modelShadow_ = nullptr;
+	float modelMatrix_[16]{};
+	float modelRange_ = 1.0f;
+	bool modelShadowValid_ = false;
 	bool mapsLoaded_ = false;
 	std::vector<std::unique_ptr<RemasterMap>> maps_;
 	std::vector<int> matches_;
@@ -68,6 +95,7 @@ private:
 	int bakedSize_ = 0;
 
 	Draw::Pipeline *caster_ = nullptr;
+	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;
 	Draw::SamplerState *repeat_ = nullptr;

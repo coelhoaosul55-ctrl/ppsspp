@@ -303,7 +303,8 @@ void DrawEngineGLES::Flush() {
 		int vertexCount;
 		int maxIndex;
 		bool useElements;
-		if (cpuClip.active || (lastVType_ & GE_VTYPE_WEIGHT_MASK)) {
+		const bool wantsCaster = remaster_.WantsCaster();
+		if (cpuClip.active || (lastVType_ & GE_VTYPE_WEIGHT_MASK) || wantsCaster) {
 			// If software skinning, or clipping on the CPU, we're predecoding into "decoded". So make sure we're done,
 			// then push that content.
 			if (cpuClip.active) {
@@ -326,6 +327,9 @@ void DrawEngineGLES::Flush() {
 			DecodeIndsAndGetData(&prim, &vertexCount, &maxIndex, &useElements, false);
 		}
 		gpuStats.perFrame.numVertsDrawn += vertexCount;
+		if (wantsCaster) {
+			remaster_.AddCaster(prim, decoded_ + cpuClip.fmt.posoff, cpuClip.fmt.stride, useElements ? decIndex_ : nullptr, vertexCount);
+		}
 
 		if (useElements && vertexCount > 0) {
 			uint32_t esz = sizeof(uint16_t) * vertexCount;

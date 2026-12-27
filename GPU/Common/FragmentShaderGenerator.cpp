@@ -442,6 +442,14 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "uniform highp vec4 u_remSun;\n");   // shadow, sun light, distance, blur step
 			WRITE(p, "uniform highp vec4 u_remLook;\n");  // bias, warmth, blue shadows, on
 			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_fs);
+			WRITE(p, "%s highp vec3 v_remView;\n", compat.varying_fs);
+			WRITE(p, "uniform highp vec4 u_remViewSun;\n");
+			WRITE(p, "uniform highp vec4 u_remExtra;\n");  // relief depth, number of lights, on
+			WRITE(p, "uniform highp mat4 u_remLightPos;\n");  // Columns: camera-space position, radius.
+			WRITE(p, "uniform highp mat4 u_remLightCol;\n");
+			WRITE(p, "uniform highp sampler2D u_remDynMap;\n");  // Shadows of characters and vehicles.
+			WRITE(p, "uniform highp mat4 u_remDynMat;\n");
+			WRITE(p, "uniform highp vec4 u_remDyn;\n");  // strength, bias, texel size
 		}
 
 		if (!enableFragmentTestCache) {
@@ -939,6 +947,37 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 
 		// Remaster: before fog, so the haze is not darkened.
 		if (compat.shaderLanguage == GLSL_3xx) {
+			// Surface relief taken from the texture's brightness, and lights from shots and explosions.
+			const bool relief = doTexture && shaderDepalMode == ShaderDepalMode::OFF && !arrayTexture && !texture3D && !doTextureProjection;
+			WRITE(p, "  if (u_remExtra.z > 0.0) {\n");
+			WRITE(p, "    highp vec3 dpx = dFdx(v_remView);\n");
+			WRITE(p, "    highp vec3 dpy = dFdy(v_remView);\n");
+			WRITE(p, "    highp vec3 n = normalize(cross(dpx, dpy));\n");
+			WRITE(p, "    if (dot(n, v_remView) > 0.0) n = -n;\n");  // Face the camera.
+			WRITE(p, "    highp vec3 bumped = n;\n");
+			if (relief) {
+				WRITE(p, "    if (u_remExtra.x > 0.0) {\n");
+				WRITE(p, "      highp vec2 uv = v_texcoord.xy;\n");
+				WRITE(p, "      const vec3 lum = vec3(0.3, 0.6, 0.1);\n");
+				WRITE(p, "      float h = dot(texture(tex, uv).rgb, lum);\n");
+				WRITE(p, "      float hx = dot(texture(tex, uv + dFdx(uv)).rgb, lum) - h;\n");
+				WRITE(p, "      float hy = dot(texture(tex, uv + dFdy(uv)).rgb, lum) - h;\n");
+				WRITE(p, "      highp vec3 r1 = cross(dpy, n);\n");
+				WRITE(p, "      highp vec3 r2 = cross(n, dpx);\n");
+				WRITE(p, "      highp float det = dot(dpx, r1);\n");
+				WRITE(p, "      bumped = normalize(abs(det) * n - u_remExtra.x * sign(det) * (hx * r1 + hy * r2));\n");
+				WRITE(p, "      v.rgb *= clamp(1.0 + 0.9 * (dot(bumped, u_remViewSun.xyz) - dot(n, u_remViewSun.xyz)), 0.4, 1.8);\n");
+				WRITE(p, "    }\n");
+			}
+			WRITE(p, "    vec3 glow = vec3(0.0);\n");
+			WRITE(p, "    for (int i = 0; i < int(u_remExtra.y); i++) {\n");
+			WRITE(p, "      highp vec3 to = u_remLightPos[i].xyz - v_remView;\n");
+			WRITE(p, "      highp float d = max(length(to), 0.001);\n");
+			WRITE(p, "      float fall = clamp(1.0 - d / u_remLightPos[i].w, 0.0, 1.0);\n");
+			WRITE(p, "      glow += u_remLightCol[i].rgb * fall * fall * (0.3 + 0.7 * max(dot(bumped, to / d), 0.0));\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + 1.5 * glow) + 0.08 * glow, 1.0);\n");
+			WRITE(p, "  }\n");
 			WRITE(p, "  if (u_remLook.w > 0.0) {\n");
 			WRITE(p, "    highp vec3 c = v_remShadow.xyz;\n");
 			WRITE(p, "    float lit = 1.0;\n");
@@ -952,9 +991,23 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      lit /= 9.0;\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "    float near = 1.0 - smoothstep(0.7 * u_remSun.z, u_remSun.z, 1.0 / gl_FragCoord.w);\n");
-			WRITE(p, "    vec3 dark = mix(vec3(1.0), mix(vec3(0.45), vec3(0.36, 0.45, 0.62), u_remLook.z), u_remSun.x);\n");
+			WRITE(p, "    vec3 dark = mix(vec3(0.45), vec3(0.36, 0.45, 0.62), u_remLook.z);\n");
 			WRITE(p, "    vec3 warm = mix(vec3(0.6), vec3(0.75, 0.6, 0.38), u_remLook.y);\n");
-			WRITE(p, "    v.rgb *= mix(vec3(1.0), dark, (1.0 - lit) * near);\n");
+			WRITE(p, "    float shade = (1.0 - lit) * u_remSun.x;\n");
+			WRITE(p, "    if (u_remDyn.x > 0.0) {\n");
+			WRITE(p, "      highp vec3 m = (u_remDynMat * vec4(v_remView, 1.0)).xyz;\n");
+			WRITE(p, "      if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0 && m.z < 1.0) {\n");
+			WRITE(p, "        float open = 0.0;\n");
+			WRITE(p, "        for (int x = 0; x <= 1; x++) {\n");
+			WRITE(p, "          for (int y = 0; y <= 1; y++) {\n");
+			WRITE(p, "            open += step(m.z - u_remDyn.y, textureLod(u_remDynMap, m.xy + (vec2(x, y) - 0.5) * u_remDyn.z * 2.0, 0.0).r);\n");
+			WRITE(p, "          }\n");
+			WRITE(p, "        }\n");
+			WRITE(p, "        shade = max(shade, (1.0 - open * 0.25) * u_remDyn.x);\n");
+			WRITE(p, "        lit = min(lit, open * 0.25);\n");
+			WRITE(p, "      }\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "    v.rgb *= mix(vec3(1.0), dark, shade * near);\n");
 			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + u_remSun.y * clamp(v_remShadow.w, 0.0, 1.0) * mix(1.0, lit, near) * warm), 1.0);\n");
 			WRITE(p, "  }\n");
 		}

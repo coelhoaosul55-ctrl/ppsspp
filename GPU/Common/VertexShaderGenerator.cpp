@@ -446,6 +446,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		// Remaster: position in the sun's shadow map, and how much the surface faces the sun.
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_vs);
+			WRITE(p, "%s highp vec3 v_remView;\n", compat.varying_vs);
 		}
 	}
 
@@ -525,6 +526,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "  v_remShadow = vec4(0.0);\n");
+			WRITE(p, "  v_remView = vec3(0.0);\n");
 		}
 
 		// If non-through, the viewport has already been applied here.
@@ -558,6 +560,9 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "  vec4 viewPos = vec4(mul(vec4(worldpos, 1.0), gl_ViewIndex == 0 ? u_view : u_viewR).xyz, 1.0);\n");
 		} else {
 			WRITE(p, "  vec4 viewPos = vec4(mul(vec4(worldpos, 1.0), u_view).xyz, 1.0);\n");
+		}
+		if (compat.shaderLanguage == GLSL_3xx) {
+			WRITE(p, "  v_remView = viewPos.xyz;\n");
 		}
 		if (useSimpleStereo && !gstate_c.Use(GPU_USE_VIRTUAL_REALITY)) {
 			float ipd = 0.065f;

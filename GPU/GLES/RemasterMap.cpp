@@ -70,6 +70,15 @@ uint64_t Hash(const uint8_t *p, size_t n) {
 	return h;
 }
 
+// A vertex ends with its position. Only positions are compared: the game redraws parts of the ground
+// with its own vertex colors, in another format than the file's.
+uint64_t PositionKey(const uint8_t *vertices, size_t stride) {
+	uint8_t pair[24];
+	memcpy(pair, vertices + stride - 12, 12);
+	memcpy(pair + 12, vertices + 2 * stride - 12, 12);
+	return Hash(pair, sizeof(pair));
+}
+
 bool Contains(const std::string &s, std::initializer_list<const char *> parts) {
 	for (const char *part : parts) {
 		if (s.find(part) != std::string::npos)
@@ -128,7 +137,17 @@ bool DecodeTexture(const Reader &r, size_t chunk, size_t size, RemasterMapTextur
 bool RemasterMap::Matches(const void *vertices, int stride, int vertexCount) const {
 	if (!vertices || vertexCount < 2 || stride < 12 || stride > 64)
 		return false;
-	return keys.count(Hash((const uint8_t *)vertices, (size_t)stride * 2)) != 0;
+	return keys.count(PositionKey((const uint8_t *)vertices, (size_t)stride)) != 0;
+}
+
+bool RemasterMap::Inside(const void *vertex, int stride) const {
+	float p[3];
+	memcpy(p, (const uint8_t *)vertex + stride - 12, 12);
+	for (int i = 0; i < 3; i++) {
+		if (!(p[i] >= lo[i] - 10.0f && p[i] <= hi[i] + 10.0f))
+			return false;
+	}
+	return true;
 }
 
 bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
@@ -242,7 +261,7 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 		const uint8_t *base = file.data() + data;
 		data += vertexCount * stride;
 		for (size_t k = 0; k + 1 < vertexCount; k++)
-			map->keys.insert(Hash(base + k * stride, stride * 2));
+			map->keys.insert(PositionKey(base + k * stride, stride));
 
 		const std::string texture = material < materials.size() ? materials[material] : std::string();
 		// The ring of trees at the horizon and the water do not cast shadows.
@@ -281,6 +300,16 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 				memcpy(uv, base + (k - 2 + c) * stride, 4);
 				out.insert(out.end(), { t[c][0], t[c][1], t[c][2], uv[0] / 256.0f, uv[1] / 256.0f });
 			}
+		}
+	}
+	bool first = true;
+	for (const RemasterMapBatch &batch : map->batches) {
+		for (size_t i = 0; i + 5 <= batch.vertices.size(); i += 5) {
+			for (int k = 0; k < 3; k++) {
+				map->lo[k] = first ? batch.vertices[i + k] : std::min(map->lo[k], batch.vertices[i + k]);
+				map->hi[k] = first ? batch.vertices[i + k] : std::max(map->hi[k], batch.vertices[i + k]);
+			}
+			first = false;
 		}
 	}
 	return !map->keys.empty() && !map->batches.empty();

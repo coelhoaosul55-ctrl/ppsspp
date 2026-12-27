@@ -46,6 +46,12 @@ struct RemasterMap {
 	// Hashes of every two consecutive vertices of the raw scenery data.
 	std::unordered_set<uint64_t> keys;
 
+	// Bounds of the level, without far away backdrop pieces.
+	float lo[3]{};
+	float hi[3]{};
+	// Is this PSP vertex (float position last) within the level?
+	bool Inside(const void *vertex, int stride) const;
+
 	bool Matches(const void *vertices, int stride, int vertexCount) const;
 };
 

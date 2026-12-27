@@ -72,6 +72,13 @@ public:
 	GLint u_remSun = -1;
 	GLint u_remLook = -1;
 	GLint u_remShadowMap = -1;
+	GLint u_remViewSun = -1;
+	GLint u_remExtra = -1;
+	GLint u_remDynMap = -1;
+	GLint u_remDynMat = -1;
+	GLint u_remDyn = -1;
+	GLint u_remLightPos = -1;
+	GLint u_remLightCol = -1;
 	int u_texmtx;
 	int u_world;
 	int u_mipBias;

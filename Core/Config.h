@@ -350,6 +350,11 @@ public:
 	int iRemasterShadowDistance;  // World units.
 	int iRemasterShadowDetail;    // 1 to 3: 1024, 2048 or 4096 pixel shadow map.
 	int iRemasterShadowBias;
+	int iRemasterModelShadow;
+	int iRemasterRelief;         // Scenery.
+	int iRemasterModelRelief;    // Characters and vehicles.
+	int iRemasterLights;
+	int iRemasterLightRadius;    // World units.
 	int iRemasterReflection;
 	int iRemasterDOF;
 	int iRemasterDOFDistance;

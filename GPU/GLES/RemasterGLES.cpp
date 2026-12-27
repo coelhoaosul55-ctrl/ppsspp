@@ -44,6 +44,11 @@ constexpr int MIN_SCENE_DRAWS = 30;
 constexpr int MIN_MAP_MATCHES = 12;
 // Texture unit for the shadow map, which the emulated GPU does not use.
 constexpr int SHADOW_SLOT = 7;
+constexpr int MODEL_SHADOW_SLOT = 6;
+// The model shadow map covers a square this wide (world units) in front of the camera.
+constexpr float MODEL_SHADOW_AREA = 70.0f;
+constexpr int MODEL_SHADOW_SIZE = 1024;
+constexpr size_t MAX_CASTER_FLOATS = 90000 * 5;
 
 struct CasterUB {
 	float light[16];
@@ -161,7 +166,12 @@ void Normalize(float *v) {
 }
 
 bool SunEnabled() {
-	return (g_Config.iRemasterSunShadow > 0 || g_Config.iRemasterSunLight > 0) && !g_Config.bRemasterCompare;
+	return (g_Config.iRemasterSunShadow > 0 || g_Config.iRemasterSunLight > 0 || g_Config.iRemasterModelShadow > 0) && !g_Config.bRemasterCompare;
+}
+
+// Anything that changes how the level and the models are shaded.
+bool SurfaceEnabled() {
+	return SunEnabled() || ((g_Config.iRemasterRelief > 0 || g_Config.iRemasterModelRelief > 0 || g_Config.iRemasterLights > 0) && !g_Config.bRemasterCompare);
 }
 
 }  // namespace
@@ -210,6 +220,12 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	PipelineDesc casterDesc{ Primitive::TRIANGLE_LIST, { casterVs, casterFs }, casterLayout, depthWrite, blend, raster, &casterUBDesc, casterSamplers };
 	PipelineDesc blurDesc{ Primitive::TRIANGLE_LIST, { blurVs, blurFs }, blurLayout, noDepth, blend, raster, &blurUBDesc, blurSamplers };
 	caster_ = draw->CreateGraphicsPipeline(casterDesc, "remaster_caster");
+	DepthStencilStateDesc eraseDepthDesc = depthDesc;
+	eraseDepthDesc.depthCompare = Comparison::ALWAYS;
+	DepthStencilState *eraseDepth = draw->CreateDepthStencilState(eraseDepthDesc);
+	PipelineDesc eraseDesc{ Primitive::TRIANGLE_LIST, { casterVs, casterFs }, casterLayout, eraseDepth, blend, raster, &casterUBDesc, casterSamplers };
+	erase_ = draw->CreateGraphicsPipeline(eraseDesc, "remaster_erase");
+	eraseDepth->Release();
 	blur_ = draw->CreateGraphicsPipeline(blurDesc, "remaster_blur");
 
 	SamplerStateDesc sampler{};
@@ -233,15 +249,19 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	depthWrite->Release();
 	noDepth->Release();
 	raster->Release();
-	return caster_ && blur_ && nearest_ && repeat_;
+	return caster_ && erase_ && blur_ && nearest_ && repeat_;
 }
 
 void RemasterGLES::DeviceLost() {
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
+	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
 	if (repeat_) { repeat_->Release(); repeat_ = nullptr; }
 	if (shadow_) { shadow_->Release(); shadow_ = nullptr; }
+	if (modelShadow_) { modelShadow_->Release(); modelShadow_ = nullptr; }
+	modelShadowValid_ = false;
+	casters_.clear();
 	if (copy_) { copy_->Release(); copy_ = nullptr; }
 	width_ = height_ = 0;
 	bakedMap_ = -1;
@@ -286,7 +306,7 @@ void RemasterGLES::SunDirection(float out[3]) const {
 
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount) {
 	receiver_ = Receiver::NONE;
-	const bool enabled = SunEnabled() || g_Config.iRemasterReflection > 0 || g_Config.iRemasterDOF > 0;
+	const bool enabled = SurfaceEnabled() || g_Config.iRemasterReflection > 0 || g_Config.iRemasterDOF > 0;
 	if (!enabled || gstate.isModeClear())
 		return;
 	// Depth textures and the shaders need GLES 3.
@@ -303,11 +323,19 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			if (g_Config.iRemasterDOF > 0 && !g_Config.bRemasterCompare)
 				ApplyBlur(draw, fbman);
 			sceneDraws_ = 0;
+			// The effects of this frame light the next one.
+			SelectLights();
+			BakeModelShadows(draw, fbman);
 		}
 		return;
 	}
 
 	const bool identityView = IsIdentityView(gstate.viewMatrix);
+	// Shots, flashes and explosions: additive particles with float positions and their own colors.
+	if (g_Config.iRemasterLights > 0 && !identityView && (gstate.vertType & 0x7fffff) == 0x19f && stride == 24 &&
+		gstate.isAlphaBlendEnabled() && gstate.getBlendFuncB() == GE_DSTBLEND_FIXB && gstate.getFixB() == 0xffffff) {
+		AddGlows((const uint8_t *)verts, vertexCount);
+	}
 	if (!identityView && gstate.projMatrix[11] != 0.0f) {
 		// Remember the main camera and projection.
 		sceneDraws_++;
@@ -316,7 +344,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		zCenter_ = getFloat24(gstate.viewportzcenter);
 		zScale_ = getFloat24(gstate.viewportzscale);
 	}
-	if (!SunEnabled())
+	if (!SurfaceEnabled())
 		return;
 	if (!mapsLoaded_)
 		LoadMaps();
@@ -340,10 +368,207 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		// Characters and vehicles: lit, indexed models that the game has already placed in camera space.
 		receiver_ = Receiver::MODEL;
 	}
-	if (receiver_ != Receiver::NONE)
+	// The game clips the ground near the camera itself, into vertices that no file has. Once the level
+	// is known, any lit world geometry within it is scenery. The sky is drawn far outside.
+	if (!identityView && receiver_ == Receiver::NONE && activeMap_ >= 0 && IsIdentityView(gstate.worldMatrix) &&
+		(gstate.vertType & GE_VTYPE_NRM_MASK) && (gstate.vertType & GE_VTYPE_POS_MASK) == GE_VTYPE_POS_FLOAT &&
+		!(gstate.vertType & GE_VTYPE_IDX_MASK) && vertexCount >= 3 &&
+		maps_[activeMap_]->Inside(verts, stride) && maps_[activeMap_]->Inside((const uint8_t *)verts + stride, stride)) {
+		receiver_ = Receiver::SCENERY;
+	}
+	if (receiver_ != Receiver::NONE && SunEnabled())
 		UpdateShadows(draw, fbman);
-	if (bakedMap_ != activeMap_ || bakedMap_ < 0)
-		receiver_ = Receiver::NONE;
+}
+
+void RemasterGLES::AddGlows(const uint8_t *verts, int vertexCount) {
+	// Each particle is a quad of two triangles: texcoord (8 bytes), pad, color, position.
+	for (int first = 0; first + 6 <= vertexCount && glows_.size() < 512; first += 6) {
+		Glow glow{};
+		uint32_t color;
+		memcpy(&color, verts + first * 24 + 8, 4);
+		for (int i = 0; i < 6; i++) {
+			float pos[3];
+			memcpy(pos, verts + (first + i) * 24 + 12, 12);
+			for (int k = 0; k < 3; k++) {
+				glow.pos[k] += (gstate.worldMatrix[k] * pos[0] + gstate.worldMatrix[3 + k] * pos[1] +
+					gstate.worldMatrix[6 + k] * pos[2] + gstate.worldMatrix[9 + k]) / 6.0f;
+			}
+		}
+		const float rgb[3] = { (color & 0xFF) / 255.0f, ((color >> 8) & 0xFF) / 255.0f, ((color >> 16) & 0xFF) / 255.0f };
+		const float high = std::max(rgb[0], std::max(rgb[1], rgb[2]));
+		const float low = std::min(rgb[0], std::min(rgb[1], rgb[2]));
+		// Colored effects count more than white smoke and spray.
+		glow.weight = (color >> 24) / 255.0f * (0.35f + (high - low));
+		for (int k = 0; k < 3; k++)
+			glow.color[k] = rgb[k] * glow.weight;
+		if (glow.weight > 0.02f)
+			glows_.push_back(glow);
+	}
+}
+
+void RemasterGLES::SelectLights() {
+	// Merge particles that are close together, then keep the strongest near the camera.
+	float camera[3];
+	for (int i = 0; i < 3; i++)
+		camera[i] = -Dot(&view_[i * 3], &view_[9]);
+	std::sort(glows_.begin(), glows_.end(), [](const Glow &a, const Glow &b) { return a.weight > b.weight; });
+	std::vector<Glow> merged;
+	for (const Glow &glow : glows_) {
+		float toCamera[3] = { glow.pos[0] - camera[0], glow.pos[1] - camera[1], glow.pos[2] - camera[2] };
+		if (Dot(toCamera, toCamera) > 150.0f * 150.0f)
+			continue;
+		bool found = false;
+		for (Glow &other : merged) {
+			const float apart[3] = { glow.pos[0] - other.pos[0], glow.pos[1] - other.pos[1], glow.pos[2] - other.pos[2] };
+			if (Dot(apart, apart) < 36.0f) {
+				for (int k = 0; k < 3; k++)
+					other.color[k] += glow.color[k] * 0.3f;
+				other.weight += glow.weight * 0.3f;
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			merged.push_back(glow);
+	}
+	std::sort(merged.begin(), merged.end(), [](const Glow &a, const Glow &b) { return a.weight > b.weight; });
+	if (merged.size() > MAX_LIGHTS)
+		merged.resize(MAX_LIGHTS);
+	lights_ = merged;
+	glows_.clear();
+}
+
+bool RemasterGLES::WantsCaster() const {
+	return receiver_ == Receiver::MODEL && g_Config.iRemasterModelShadow > 0 && !g_Config.bRemasterCompare;
+}
+
+void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, int stride, const u16 *indices, int count) {
+	if (prim != GE_PRIM_TRIANGLES && prim != GE_PRIM_TRIANGLE_STRIP)
+		return;
+	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
+	const float *w = gstate.worldMatrix;
+	for (int first = 0; first + 3 <= count && casters_.size() < MAX_CASTER_FLOATS; first += strip ? 1 : 3) {
+		for (int corner = 0; corner < 3; corner++) {
+			const int index = indices ? indices[first + corner] : first + corner;
+			float p[3], camera[3];
+			memcpy(p, positions + (size_t)index * stride, 12);
+			for (int k = 0; k < 3; k++)
+				camera[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k] - view_[9 + k];
+			// Undo the camera: view = R * world + t.
+			for (int k = 0; k < 3; k++)
+				casters_.push_back(Dot(&view_[k * 3], camera));
+			casters_.push_back(0.0f);
+			casters_.push_back(0.0f);
+		}
+		// Some draws leave stray corners far away; one such triangle would shade half the level.
+		const float *t = &casters_[casters_.size() - 15];
+		for (int corner = 0; corner < 3; corner++) {
+			const float *a = t + corner * 5, *b = t + (corner + 1) % 3 * 5;
+			const float edge[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
+			if (Dot(edge, edge) > 20.0f * 20.0f) {
+				casters_.resize(casters_.size() - 15);
+				break;
+			}
+		}
+	}
+}
+
+// A render pass clear does nothing to depth if the last draw had depth writes off, so draw over it instead.
+void RemasterGLES::EraseShadowMap(Draw::DrawContext *draw) {
+	static const float triangle[] = {
+		0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+		2.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+		0.0f, 2.0f, 1.0f, 0.0f, 0.0f,
+	};
+	CasterUB ub{};
+	ub.light[0] = ub.light[5] = ub.light[10] = ub.light[15] = 1.0f;
+	draw->BindPipeline(erase_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->DrawUP(triangle, 3);
+}
+
+void RemasterGLES::SunAxes(float right[3], float up[3], float sun[3]) const {
+	SunDirection(sun);
+	const float ref[3] = { 0.0f, 0.0f, 1.0f };
+	const float alt[3] = { 1.0f, 0.0f, 0.0f };
+	const float *a = std::fabs(sun[2]) < 0.99f ? ref : alt;
+	right[0] = sun[1] * a[2] - sun[2] * a[1];
+	right[1] = sun[2] * a[0] - sun[0] * a[2];
+	right[2] = sun[0] * a[1] - sun[1] * a[0];
+	Normalize(right);
+	up[0] = sun[1] * right[2] - sun[2] * right[1];
+	up[1] = sun[2] * right[0] - sun[0] * right[2];
+	up[2] = sun[0] * right[1] - sun[1] * right[0];
+}
+
+// World position to shadow map coordinates and depth, for the box lo..hi along the sun's axes.
+void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const float *const axes[3], float out[16]) const {
+	memset(out, 0, sizeof(float) * 16);
+	for (int axis = 0; axis < 3; axis++) {
+		const float range = std::max(1.0f, hi[axis] - lo[axis]);
+		// Depth grows away from the sun.
+		const float sign = axis == 2 ? -1.0f : 1.0f;
+		for (int col = 0; col < 3; col++)
+			out[col * 4 + axis] = sign * axes[axis][col] / range;
+		out[12 + axis] = axis == 2 ? hi[2] / range : -lo[axis] / range;
+	}
+	out[15] = 1.0f;
+}
+
+void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	modelShadowValid_ = false;
+	std::vector<float> casters;
+	casters.swap(casters_);
+	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
+	if (casters.empty() || failed_ || !vfb || !vfb->fbo)
+		return;
+	if (!caster_ && !CreateObjects(draw)) {
+		failed_ = true;
+		return;
+	}
+	if (!modelShadow_)
+		modelShadow_ = draw->CreateFramebuffer({ MODEL_SHADOW_SIZE, MODEL_SHADOW_SIZE, 1, 1, 0, true, "remaster_models" });
+	if (!modelShadow_)
+		return;
+
+	float right[3], up[3], sun[3];
+	SunAxes(right, up, sun);
+	// Center the box some way ahead of the camera, which looks along -Z of the view.
+	float center[3];
+	for (int i = 0; i < 3; i++)
+		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.4f;
+	const float *axes[3] = { right, up, sun };
+	const float half[3] = { MODEL_SHADOW_AREA * 0.5f, MODEL_SHADOW_AREA * 0.5f, 80.0f };
+	float lo[3], hi[3];
+	for (int k = 0; k < 3; k++) {
+		// Move in whole texels, so shadow edges do not crawl as the camera moves.
+		const float texel = MODEL_SHADOW_AREA / MODEL_SHADOW_SIZE;
+		const float c = floorf(Dot(center, axes[k]) / texel) * texel;
+		lo[k] = c - half[k];
+		hi[k] = c + half[k];
+	}
+	CasterUB ub{};
+	SetLightView(lo, hi, axes, ub.light);
+	memcpy(modelMatrix_, ub.light, sizeof(modelMatrix_));
+	modelRange_ = hi[2] - lo[2];
+
+	draw->BindFramebufferAsRenderTarget(modelShadow_, { RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0, 1.0f }, "remaster_models");
+	Viewport viewport{ 0.0f, 0.0f, (float)MODEL_SHADOW_SIZE, (float)MODEL_SHADOW_SIZE, 0.0f, 1.0f };
+	draw->SetViewport(viewport);
+	draw->SetScissorRect(0, 0, MODEL_SHADOW_SIZE, MODEL_SHADOW_SIZE);
+	EraseShadowMap(draw);
+	draw->BindPipeline(caster_);
+	draw->BindSamplerStates(0, 1, &repeat_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	const size_t vertices = casters.size() / 5;
+	for (size_t first = 0; first < vertices; first += 6000)
+		draw->DrawUP(&casters[first * 5], (int)std::min(vertices - first, (size_t)6000));
+
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	fbman->RebindFramebuffer("after remaster model shadows");
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	modelShadowValid_ = true;
 }
 
 void RemasterGLES::UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
@@ -386,17 +611,7 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 	using namespace Draw;
 	// An orthographic view from the sun, fitted around the level.
 	float sun[3], right[3], up[3];
-	SunDirection(sun);
-	const float ref[3] = { 0.0f, 0.0f, 1.0f };
-	const float alt[3] = { 1.0f, 0.0f, 0.0f };
-	const float *a = std::fabs(sun[2]) < 0.99f ? ref : alt;
-	right[0] = sun[1] * a[2] - sun[2] * a[1];
-	right[1] = sun[2] * a[0] - sun[0] * a[2];
-	right[2] = sun[0] * a[1] - sun[1] * a[0];
-	Normalize(right);
-	up[0] = sun[1] * right[2] - sun[2] * right[1];
-	up[1] = sun[2] * right[0] - sun[0] * right[2];
-	up[2] = sun[0] * right[1] - sun[1] * right[0];
+	SunAxes(right, up, sun);
 	const float *axes[3] = { right, up, sun };
 
 	std::vector<float> values[3];
@@ -418,15 +633,7 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 	}
 
 	CasterUB ub{};
-	for (int axis = 0; axis < 3; axis++) {
-		const float range = std::max(1.0f, hi[axis] - lo[axis]);
-		// Depth grows away from the sun.
-		const float sign = axis == 2 ? -1.0f : 1.0f;
-		for (int col = 0; col < 3; col++)
-			ub.light[col * 4 + axis] = sign * axes[axis][col] / range;
-		ub.light[12 + axis] = axis == 2 ? hi[2] / range : -lo[axis] / range;
-	}
-	ub.light[15] = 1.0f;
+	SetLightView(lo, hi, axes, ub.light);
 	memcpy(lightMatrix_, ub.light, sizeof(lightMatrix_));
 	shadowRange_ = std::max(1.0f, hi[2] - lo[2]);
 
@@ -436,6 +643,7 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 	Viewport viewport{ 0.0f, 0.0f, (float)size, (float)size, 0.0f, 1.0f };
 	draw->SetViewport(viewport);
 	draw->SetScissorRect(0, 0, size, size);
+	EraseShadowMap(draw);
 	draw->BindPipeline(caster_);
 	draw->BindSamplerStates(0, 1, &repeat_);
 	for (const RemasterMapBatch &batch : map.batches) {
@@ -489,14 +697,53 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	render->SetUniformF(&program->u_remRefl, 4, refl);
 
 	float look[4]{};
-	if (receiver_ == Receiver::NONE || !shadow_) {
+	float extra[4]{};
+	if (receiver_ == Receiver::NONE) {
 		render->SetUniformF(&program->u_remLook, 4, look);
+		render->SetUniformF(&program->u_remExtra, 4, extra);
 		return;
 	}
 
 	float sun[3];
 	SunDirection(sun);
 	float matrix[16];
+	// The sun as the camera sees it, and as the vertex shader's normals do (world space, or camera space for models).
+	float viewSun[4]{};
+	for (int i = 0; i < 3; i++)
+		viewSun[i] = sun[0] * view_[i] + sun[1] * view_[3 + i] + sun[2] * view_[6 + i];
+
+	const bool compare = g_Config.bRemasterCompare;
+	float lightPos[16]{};
+	float lightCol[16]{};
+	int count = 0;
+	if (!compare && g_Config.iRemasterLights > 0) {
+		for (const Glow &glow : lights_) {
+			for (int i = 0; i < 3; i++)
+				lightPos[count * 4 + i] = glow.pos[0] * view_[i] + glow.pos[1] * view_[3 + i] + glow.pos[2] * view_[6 + i] + view_[9 + i];
+			lightPos[count * 4 + 3] = (float)std::max(2, g_Config.iRemasterLightRadius);
+			// Cap the brightness, keeping the hue.
+			const float peak = std::max(1.0f, std::max(glow.color[0], std::max(glow.color[1], glow.color[2])));
+			for (int i = 0; i < 3; i++)
+				lightCol[count * 4 + i] = glow.color[i] / peak * g_Config.iRemasterLights * 0.01f;
+			count++;
+		}
+	}
+	// Model textures have painted detail that looks noisy with the full depth.
+	extra[0] = compare ? 0.0f : (receiver_ == Receiver::MODEL ? g_Config.iRemasterModelRelief * 0.0003f : g_Config.iRemasterRelief * 0.005f);
+	extra[1] = (float)count;
+	extra[2] = extra[0] > 0.0f || count > 0 ? 1.0f : 0.0f;
+	render->SetUniformF(&program->u_remExtra, 4, extra);
+	render->SetUniformF(&program->u_remViewSun, 4, viewSun);
+	if (count > 0) {
+		render->SetUniformM4x4(&program->u_remLightPos, lightPos);
+		render->SetUniformM4x4(&program->u_remLightCol, lightCol);
+	}
+
+	if (!SunEnabled() || !shadow_ || bakedMap_ != activeMap_ || bakedMap_ < 0) {
+		render->SetUniformF(&program->u_remLook, 4, look);
+		return;
+	}
+
 	float sunDir[4]{};
 	if (receiver_ == Receiver::SCENERY) {
 		memcpy(matrix, lightMatrix_, sizeof(matrix));
@@ -519,8 +766,7 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 				matrix[col * 4 + row] = value;
 			}
 		}
-		for (int i = 0; i < 3; i++)
-			sunDir[i] = sun[0] * view_[i] + sun[1] * view_[3 + i] + sun[2] * view_[6 + i];
+		memcpy(sunDir, viewSun, sizeof(sunDir));
 	}
 
 	const float strength[4] = {
@@ -534,6 +780,36 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	look[1] = g_Config.iRemasterSunWarmth * 0.01f;
 	look[2] = g_Config.iRemasterShadowTint * 0.01f;
 	look[3] = 1.0f;
+	float dyn[4]{};
+	if (modelShadowValid_ && g_Config.iRemasterModelShadow > 0) {
+		// Camera space to the model shadow map: undo the camera, then look from the sun.
+		float inverse[16]{};
+		for (int row = 0; row < 3; row++) {
+			const float *axis = &view_[row * 3];
+			for (int col = 0; col < 3; col++)
+				inverse[col * 4 + row] = axis[col];
+			inverse[12 + row] = -Dot(axis, &view_[9]);
+		}
+		inverse[15] = 1.0f;
+		float fromView[16];
+		for (int col = 0; col < 4; col++) {
+			for (int row = 0; row < 4; row++) {
+				float value = 0.0f;
+				for (int k = 0; k < 4; k++)
+					value += modelMatrix_[k * 4 + row] * inverse[col * 4 + k];
+				fromView[col * 4 + row] = value;
+			}
+		}
+		dyn[0] = g_Config.iRemasterModelShadow * 0.01f;
+		// Models shadow themselves too, and need more slack than the ground.
+		dyn[1] = (receiver_ == Receiver::MODEL ? 0.35f : 0.1f) / modelRange_;
+		dyn[2] = 1.0f / MODEL_SHADOW_SIZE;
+		render->SetUniformM4x4(&program->u_remDynMat, fromView);
+		GLRFramebuffer *models = (GLRFramebuffer *)draw->GetNativeObject(Draw::NativeObject::FRAMEBUFFER, modelShadow_);
+		render->BindFramebufferAsTexture(models, MODEL_SHADOW_SLOT, GL_DEPTH_BUFFER_BIT);
+		render->SetTextureSampler(MODEL_SHADOW_SLOT, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_NEAREST, GL_NEAREST, 0.0f);
+	}
+	render->SetUniformF(&program->u_remDyn, 4, dyn);
 	render->SetUniformM4x4(&program->u_remShadowMat, matrix);
 	render->SetUniformF(&program->u_remSunDir, 4, sunDir);
 	render->SetUniformF(&program->u_remSun, 4, strength);
