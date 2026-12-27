@@ -16,6 +16,7 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #include <algorithm>
+#include <map>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -29,6 +30,8 @@
 #include "Common/StringUtils.h"
 #include "Core/Config.h"
 #include "Core/ELF/ParamSFO.h"
+#include "Core/FileSystems/MetaFileSystem.h"
+#include "Common/System/OSD.h"
 #include "Core/System.h"
 #include "Core/Util/PathUtil.h"
 #include "GPU/Common/DrawEngineCommon.h"
@@ -196,7 +199,70 @@ bool SunEnabled() {
 	return g_Config.bRemaster;
 }
 
+// The level files of the planet the game last opened, as names below ENVS ("YAVN/YAVNGR.PSP").
+struct DiscLevels {
+	std::string gameID;
+	std::vector<std::string> files;
+	std::map<u32, std::string> sectors;  // For games that open by sector number.
+	int version = 0;
+};
+DiscLevels g_discLevels;
+
+const char *const DISC_ENVS = "disc0:/PSP_GAME/USRDIR/ENVS";
+
 }  // namespace
+
+void RemasterNoteOpen(const char *path) {
+	if (!path)
+		return;
+	std::string lower = path;
+	for (char &c : lower)
+		c = c == '\\' ? '/' : (c >= 'A' && c <= 'Z' ? c + 32 : c);
+	const size_t lbn = lower.find("sce_lbn");
+	const size_t envs = lower.find("envs/");
+	if (lbn == std::string::npos && envs == std::string::npos)
+		return;
+	DiscLevels &levels = g_discLevels;
+	const std::string gameID = g_paramSFO.GetDiscID();
+	if (levels.gameID != gameID) {
+		const int version = levels.version + 1;
+		levels = DiscLevels();
+		levels.gameID = gameID;
+		levels.version = version;
+	}
+	std::string file;
+	if (envs != std::string::npos) {
+		file = std::string(path).substr(envs + 5);
+		std::replace(file.begin(), file.end(), '\\', '/');
+	} else {
+		if (levels.sectors.empty()) {
+			for (const PSPFileInfo &planet : pspFileSystem.GetDirListing(DISC_ENVS)) {
+				if (planet.type != FILETYPE_DIRECTORY || planet.name == "." || planet.name == "..")
+					continue;
+				for (const PSPFileInfo &entry : pspFileSystem.GetDirListing(std::string(DISC_ENVS) + "/" + planet.name))
+					levels.sectors[entry.startSector] = planet.name + "/" + entry.name;
+			}
+		}
+		const auto found = levels.sectors.find((u32)strtoul(lower.c_str() + lbn + 7, nullptr, 16));
+		if (found == levels.sectors.end())
+			return;
+		file = found->second;
+	}
+	// Ground, inside a ship, and space.
+	if (!endsWithNoCase(file, "gr.psp") && !endsWithNoCase(file, "in.psp") && !endsWithNoCase(file, "sp.psp"))
+		return;
+	for (const std::string &known : levels.files) {
+		if (equalsNoCase(known, file))
+			return;
+	}
+	// Another planet: the previous one is no longer needed. Files of one planet share their first letters.
+	const std::string name = file.substr(file.find_last_of('/') + 1);
+	levels.files.erase(std::remove_if(levels.files.begin(), levels.files.end(), [&](const std::string &known) {
+		return !startsWithNoCase(known.substr(known.find_last_of('/') + 1), name.substr(0, 4));
+	}), levels.files.end());
+	levels.files.push_back(file);
+	levels.version++;
+}
 
 bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	using namespace Draw;
@@ -295,6 +361,7 @@ void RemasterGLES::DeviceLost() {
 
 void RemasterGLES::LoadMaps() {
 	mapsLoaded_ = true;
+	discVersion_ = -1;
 	// Each game has its own folder, PSP/SYSTEM/REMASTER/<game id>. Files directly in REMASTER are still read.
 	const Path root = GetSysDirectory(DIRECTORY_SYSTEM) / "REMASTER";
 	const std::string gameID = g_paramSFO.GetDiscID();
@@ -328,6 +395,48 @@ void RemasterGLES::LoadMaps() {
 
 bool RemasterGLES::ActiveMapIs(const char *suffix) const {
 	return activeMap_ >= 0 && endsWithNoCase(maps_[activeMap_]->name, std::string(suffix) + ".psp");
+}
+
+// Brings the maps in line with the level files the game has opened.
+void RemasterGLES::LoadDiscMaps() {
+	discVersion_ = g_discLevels.version;
+	if (g_discLevels.gameID != g_paramSFO.GetDiscID())
+		return;
+	auto wanted = [](const std::string &name) {
+		for (const std::string &file : g_discLevels.files) {
+			if (equalsNoCase(file.substr(file.find_last_of('/') + 1), name))
+				return true;
+		}
+		return false;
+	};
+	maps_.erase(std::remove_if(maps_.begin(), maps_.end(), [&](const std::unique_ptr<RemasterMap> &map) {
+		return map->fromDisc && !wanted(map->name);
+	}), maps_.end());
+	for (const std::string &file : g_discLevels.files) {
+		const std::string name = file.substr(file.find_last_of('/') + 1);
+		// A file of the same name in the REMASTER folder (a modded level) takes its place.
+		bool have = false;
+		for (const auto &map : maps_)
+			have = have || equalsNoCase(map->name, name);
+		std::vector<u8> data;
+		if (have || pspFileSystem.ReadEntireFile(std::string(DISC_ENVS) + "/" + file, data, true, 32 * 1024 * 1024) < 0)
+			continue;
+		std::unique_ptr<RemasterMap> map(new RemasterMap());
+		map->name = name;
+		map->fromDisc = true;
+		if (ParseRemasterMap(data, map.get())) {
+			INFO_LOG(Log::G3D, "Remaster: read %s from the disc", file.c_str());
+			g_OSD.Show(OSDType::MESSAGE_INFO, "Remaster: " + name, 3.0f);
+			maps_.push_back(std::move(map));
+		} else {
+			WARN_LOG(Log::G3D, "Remaster: could not read the level in %s", file.c_str());
+		}
+	}
+	// The list changed: recognize the level again.
+	activeMap_ = -1;
+	bakedMap_ = -1;
+	matches_.assign(maps_.size(), 0);
+	remembered_.clear();
 }
 
 void RemasterGLES::SunDirection(float out[3]) const {
@@ -382,6 +491,8 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	}
 	if (!mapsLoaded_)
 		LoadMaps();
+	if (discVersion_ != g_discLevels.version)
+		LoadDiscMaps();
 
 	if (!identityView) {
 		for (size_t i = 0; i < maps_.size(); i++) {

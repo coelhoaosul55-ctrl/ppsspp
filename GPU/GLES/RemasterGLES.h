@@ -67,6 +67,7 @@ private:
 	bool ActiveMapIs(const char *suffix) const;
 	void RememberCasters();
 	void LoadMaps();
+	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
 	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
@@ -97,6 +98,7 @@ private:
 	bool mapsLoaded_ = false;
 	std::vector<std::unique_ptr<RemasterMap>> maps_;
 	std::vector<int> matches_;
+	int discVersion_ = 0;
 	int activeMap_ = -1;
 	Receiver receiver_ = Receiver::NONE;
 

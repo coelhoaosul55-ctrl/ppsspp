@@ -62,6 +62,7 @@
 #include "ext/libkirk/amctrl.h"
 
 #include "Core/HLE/sceIo.h"
+#include "GPU/GLES/RemasterMap.h"
 #include "Core/HLE/sceRtc.h"
 #include "Core/HLE/sceKernelMemory.h"
 #include "Core/HLE/sceKernelThread.h"
@@ -1755,6 +1756,8 @@ static FileNode *__IoOpen(int &error, const char *filename, int flags, int mode)
 			error = h;
 			return nullptr;
 		}
+		if (!(flags & PSP_O_WRONLY))
+			RemasterNoteOpen(filename);
 	}
 	error = 0;
 

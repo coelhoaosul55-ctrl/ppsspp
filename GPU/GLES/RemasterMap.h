@@ -41,6 +41,7 @@ struct RemasterMapBatch {
 
 struct RemasterMap {
 	std::string name;
+	bool fromDisc = false;
 	std::vector<RemasterMapBatch> batches;
 	std::vector<RemasterMapTexture> textures;
 	// Hashes of every two consecutive vertices of the raw scenery data.
@@ -54,5 +55,9 @@ struct RemasterMap {
 
 	bool Matches(const void *vertices, int stride, int vertexCount) const;
 };
+
+// Called for every file the game opens, to notice which level it is loading. Level files opened from
+// the disc are read from there, so nothing has to be copied to the memory stick.
+void RemasterNoteOpen(const char *path);
 
 bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map);
