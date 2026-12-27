@@ -285,6 +285,7 @@ void RemasterGLES::DeviceLost() {
 	modelShadowValid_ = false;
 	casters_.clear();
 	remembered_.clear();
+	lights_.clear();
 	casterFloats_ = 0;
 	if (copy_) { copy_->Release(); copy_ = nullptr; }
 	width_ = height_ = 0;
@@ -463,10 +464,50 @@ void RemasterGLES::SelectLights() {
 		if (!found)
 			merged.push_back(glow);
 	}
+	// Nearer and brighter first.
+	for (Glow &glow : merged) {
+		const float toCamera[3] = { glow.pos[0] - camera[0], glow.pos[1] - camera[1], glow.pos[2] - camera[2] };
+		glow.weight /= 1.0f + sqrtf(Dot(toCamera, toCamera)) / 30.0f;
+	}
 	std::sort(merged.begin(), merged.end(), [](const Glow &a, const Glow &b) { return a.weight > b.weight; });
-	if (merged.size() > MAX_LIGHTS)
-		merged.resize(MAX_LIGHTS);
-	lights_ = merged;
+
+	// Picking the strongest anew each frame makes the lights blink, as the particles animate and there are
+	// more lamps than slots. So a light keeps its slot while its effect is there, and changes smoothly.
+	std::vector<Glow> next;
+	for (Glow light : lights_) {
+		auto match = std::find_if(merged.begin(), merged.end(), [&](const Glow &glow) {
+			const float apart[3] = { glow.pos[0] - light.pos[0], glow.pos[1] - light.pos[1], glow.pos[2] - light.pos[2] };
+			return Dot(apart, apart) < 36.0f;
+		});
+		if (match != merged.end()) {
+			for (int k = 0; k < 3; k++) {
+				light.pos[k] += (match->pos[k] - light.pos[k]) * 0.3f;
+				light.color[k] += (match->color[k] - light.color[k]) * 0.15f;
+			}
+			light.weight += (match->weight - light.weight) * 0.15f;
+			merged.erase(match);
+		} else {
+			// Gone, or off screen: fade out.
+			for (int k = 0; k < 3; k++)
+				light.color[k] *= 0.85f;
+			light.weight *= 0.7f;
+		}
+		if (std::max(light.color[0], std::max(light.color[1], light.color[2])) > 0.03f)
+			next.push_back(light);
+	}
+	for (Glow glow : merged) {
+		for (int k = 0; k < 3; k++)
+			glow.color[k] *= 0.5f;
+		if (next.size() < MAX_LIGHTS) {
+			next.push_back(glow);
+			continue;
+		}
+		auto weakest = std::min_element(next.begin(), next.end(), [](const Glow &a, const Glow &b) { return a.weight < b.weight; });
+		// A clearly stronger effect, such as an explosion, takes over at once.
+		if (glow.weight > 2.0f * weakest->weight)
+			*weakest = glow;
+	}
+	lights_ = next;
 	glows_.clear();
 }
 

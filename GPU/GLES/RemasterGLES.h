@@ -86,7 +86,7 @@ private:
 	float zScale_ = -32767.0f;
 
 	std::vector<Glow> glows_;   // Collected during this frame.
-	std::vector<Glow> lights_;  // Lighting this frame, from the previous one.
+	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
 	std::vector<Caster> casters_;     // Models drawn this frame.
 	std::vector<Caster> remembered_;  // Vehicles that left the view and still cast their shadow.
 	size_t casterFloats_ = 0;
