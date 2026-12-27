@@ -63,6 +63,8 @@ private:
 		int age;          // Frames since the game last drew it.
 	};
 
+	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
+	bool ActiveMapIs(const char *suffix) const;
 	void RememberCasters();
 	void LoadMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);

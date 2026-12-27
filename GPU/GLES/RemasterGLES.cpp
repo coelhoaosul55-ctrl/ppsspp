@@ -189,6 +189,8 @@ constexpr int LIGHT_RADIUS = 8;     // World units.
 constexpr int REFLECTION = 100;
 constexpr int DOF = 80;
 constexpr int DOF_DISTANCE = 65;    // World units.
+// Inside a ship there is no sun. Characters and vehicles still drop a shadow, from nearly overhead.
+constexpr int INTERIOR_ELEVATION = 75;
 
 bool SunEnabled() {
 	return g_Config.bRemaster;
@@ -323,9 +325,13 @@ void RemasterGLES::LoadMaps() {
 	matches_.assign(maps_.size(), 0);
 }
 
+bool RemasterGLES::ActiveMapIs(const char *suffix) const {
+	return activeMap_ >= 0 && endsWithNoCase(maps_[activeMap_]->name, std::string(suffix) + ".psp");
+}
+
 void RemasterGLES::SunDirection(float out[3]) const {
 	const float azimuth = SUN_AZIMUTH * 3.14159265f / 180.0f;
-	const float elevation = SUN_ELEVATION * 3.14159265f / 180.0f;
+	const float elevation = (ActiveMapIs("in") ? INTERIOR_ELEVATION : SUN_ELEVATION) * 3.14159265f / 180.0f;
 	// World up is -Y in this game.
 	out[0] = cosf(elevation) * sinf(azimuth);
 	out[1] = -sinf(elevation);
@@ -348,7 +354,9 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	if (gstate.isModeThrough()) {
 		// First 2D draw over the finished scene: the HUD starts here.
 		if (sceneDraws_ >= MIN_SCENE_DRAWS) {
-			ApplyBlur(draw, fbman);
+			// In space everything is far away, and the blur would swallow the stars.
+			if (!ActiveMapIs("sp"))
+				ApplyBlur(draw, fbman);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
 			SelectLights();
@@ -847,15 +855,17 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 		memcpy(sunDir, viewSun, sizeof(sunDir));
 	}
 
+	const bool interior = ActiveMapIs("in");
 	const float strength[4] = {
-		SUN_SHADOW * 0.01f,
-		SUN_LIGHT * 0.01f,
+		interior ? 0.0f : SUN_SHADOW * 0.01f,
+		interior ? 0.0f : SUN_LIGHT * 0.01f,
 		(float)SHADOW_DISTANCE,
 		(0.5f + SHADOW_SOFTNESS * 0.03f) / (float)SHADOW_MAP_SIZE,
 	};
 	// Bias in world units, turned into shadow map depth.
 	look[0] = (0.05f + SHADOW_BIAS * 0.01f) / shadowRange_;
-	look[1] = SUN_WARMTH * 0.01f;
+	// Sunlight in space has no atmosphere to colour it.
+	look[1] = ActiveMapIs("sp") ? 0.0f : SUN_WARMTH * 0.01f;
 	look[2] = SHADOW_TINT * 0.01f;
 	look[3] = 1.0f;
 	float dyn[4]{};
