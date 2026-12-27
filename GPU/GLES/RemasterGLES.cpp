@@ -48,8 +48,12 @@ constexpr int MIN_MAP_MATCHES = 12;
 constexpr int SHADOW_SLOT = 7;
 constexpr int MODEL_SHADOW_SLOT = 6;
 // The model shadow map covers a square this wide (world units) in front of the camera.
-constexpr float MODEL_SHADOW_AREA = 70.0f;
-constexpr int MODEL_SHADOW_SIZE = 1024;
+constexpr float MODEL_SHADOW_AREA = 120.0f;
+constexpr int MODEL_SHADOW_SIZE = 1536;
+// The game stops drawing what leaves the screen. Models this big keep their shadow for a while after;
+// smaller ones (soldiers) move too much for a frozen shadow to pass.
+constexpr float REMEMBER_RADIUS = 2.5f;
+constexpr int REMEMBER_FRAMES = 240;
 constexpr size_t MAX_CASTER_FLOATS = 90000 * 5;
 
 struct CasterUB {
@@ -278,6 +282,8 @@ void RemasterGLES::DeviceLost() {
 	if (modelShadow_) { modelShadow_->Release(); modelShadow_ = nullptr; }
 	modelShadowValid_ = false;
 	casters_.clear();
+	remembered_.clear();
+	casterFloats_ = 0;
 	if (copy_) { copy_->Release(); copy_ = nullptr; }
 	width_ = height_ = 0;
 	bakedMap_ = -1;
@@ -465,7 +471,12 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, int stri
 		return;
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
-	for (int first = 0; first + 3 <= count && casters_.size() < MAX_CASTER_FLOATS; first += strip ? 1 : 3) {
+	Caster caster{};
+	std::vector<float> &out = caster.vertices;
+	caster.mesh = 0xcbf29ce484222325ULL ^ (uint64_t)count;
+	for (int i = 0; indices && i < count; i++)
+		caster.mesh = (caster.mesh ^ indices[i]) * 0x100000001b3ULL;
+	for (int first = 0; first + 3 <= count && casterFloats_ + out.size() < MAX_CASTER_FLOATS; first += strip ? 1 : 3) {
 		for (int corner = 0; corner < 3; corner++) {
 			const int index = indices ? indices[first + corner] : first + corner;
 			float p[3], camera[3];
@@ -474,21 +485,34 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, int stri
 				camera[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k] - view_[9 + k];
 			// Undo the camera: view = R * world + t.
 			for (int k = 0; k < 3; k++)
-				casters_.push_back(Dot(&view_[k * 3], camera));
-			casters_.push_back(0.0f);
-			casters_.push_back(0.0f);
+				out.push_back(Dot(&view_[k * 3], camera));
+			out.push_back(0.0f);
+			out.push_back(0.0f);
 		}
 		// Some draws leave stray corners far away; one such triangle would shade half the level.
-		const float *t = &casters_[casters_.size() - 15];
+		const float *t = &out[out.size() - 15];
 		for (int corner = 0; corner < 3; corner++) {
 			const float *a = t + corner * 5, *b = t + (corner + 1) % 3 * 5;
 			const float edge[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
-			if (Dot(edge, edge) > 20.0f * 20.0f) {
-				casters_.resize(casters_.size() - 15);
+			if (Dot(edge, edge) > 35.0f * 35.0f) {
+				out.resize(out.size() - 15);
 				break;
 			}
 		}
 	}
+	if (out.empty())
+		return;
+	const size_t corners = out.size() / 5;
+	for (size_t i = 0; i < corners; i++) {
+		for (int k = 0; k < 3; k++)
+			caster.center[k] += out[i * 5 + k] / corners;
+	}
+	for (size_t i = 0; i < corners; i++) {
+		const float d[3] = { out[i * 5] - caster.center[0], out[i * 5 + 1] - caster.center[1], out[i * 5 + 2] - caster.center[2] };
+		caster.radius = std::max(caster.radius, sqrtf(Dot(d, d)));
+	}
+	casterFloats_ += out.size();
+	casters_.push_back(std::move(caster));
 }
 
 // A render pass clear does nothing to depth if the last draw had depth writes off, so draw over it instead.
@@ -533,11 +557,51 @@ void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const floa
 	out[15] = 1.0f;
 }
 
+// Adds what left the view in earlier frames to this frame's models, and remembers for the next one.
+void RemasterGLES::RememberCasters() {
+	const float eye[3] = { -Dot(&view_[0], &view_[9]), -Dot(&view_[3], &view_[9]), -Dot(&view_[6], &view_[9]) };
+	std::vector<Caster> next;
+	for (Caster &old : remembered_) {
+		bool drawn = false;
+		for (const Caster &now : casters_) {
+			const float d[3] = { now.center[0] - old.center[0], now.center[1] - old.center[1], now.center[2] - old.center[2] };
+			drawn = drawn || (now.mesh == old.mesh && Dot(d, d) < 5.0f * 5.0f);
+		}
+		if (drawn || ++old.age > REMEMBER_FRAMES)
+			continue;
+		const float away[3] = { old.center[0] - eye[0], old.center[1] - eye[1], old.center[2] - eye[2] };
+		if (Dot(away, away) > MODEL_SHADOW_AREA * MODEL_SHADOW_AREA)
+			continue;
+		// Well inside the screen and not drawn: it moved away or is gone.
+		float v[3];
+		for (int i = 0; i < 3; i++)
+			v[i] = old.center[0] * view_[i] + old.center[1] * view_[3 + i] + old.center[2] * view_[6 + i] + view_[9 + i];
+		const float x = proj_[0] * v[0] + proj_[4] * v[1] + proj_[8] * v[2] + proj_[12];
+		const float y = proj_[1] * v[0] + proj_[5] * v[1] + proj_[9] * v[2] + proj_[13];
+		const float depth = proj_[3] * v[0] + proj_[7] * v[1] + proj_[11] * v[2] + proj_[15];
+		if (depth > 0.0f && fabsf(x) < 0.8f * depth && fabsf(y) < 0.8f * depth)
+			continue;
+		next.push_back(std::move(old));
+	}
+	const size_t kept = next.size();
+	for (const Caster &now : casters_) {
+		if (now.radius >= REMEMBER_RADIUS && next.size() < 256)
+			next.push_back(now);
+	}
+	for (size_t i = 0; i < kept; i++)
+		casters_.push_back(next[i]);
+	remembered_.swap(next);
+}
+
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
+	RememberCasters();
 	std::vector<float> casters;
-	casters.swap(casters_);
+	for (const Caster &caster : casters_)
+		casters.insert(casters.end(), caster.vertices.begin(), caster.vertices.end());
+	casters_.clear();
+	casterFloats_ = 0;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (casters.empty() || failed_ || !vfb || !vfb->fbo)
 		return;
@@ -555,7 +619,7 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 	// Center the box some way ahead of the camera, which looks along -Z of the view.
 	float center[3];
 	for (int i = 0; i < 3; i++)
-		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.4f;
+		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.2f;
 	const float *axes[3] = { right, up, sun };
 	const float half[3] = { MODEL_SHADOW_AREA * 0.5f, MODEL_SHADOW_AREA * 0.5f, 80.0f };
 	float lo[3], hi[3];
