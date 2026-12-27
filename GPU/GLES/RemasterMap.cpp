@@ -21,8 +21,6 @@
 
 #include "GPU/GLES/RemasterMap.h"
 
-std::string g_remasterStatus;
-
 namespace {
 
 // All reads are bounds checked: the file comes from the user's storage and may be anything.
@@ -132,6 +130,36 @@ bool DecodeTexture(const Reader &r, size_t chunk, size_t size, RemasterMapTextur
 	return true;
 }
 
+// Levels have scenery out to many times their playable size, which would waste shadow map resolution.
+// Drop triangles entirely outside the area (on the ground plane) holding the bulk of the vertices.
+void DropBackdrops(RemasterMap *map) {
+	float lo[3]{}, hi[3]{};
+	for (int axis = 0; axis < 3; axis += 2) {
+		std::vector<float> values;
+		for (const RemasterMapBatch &batch : map->batches) {
+			for (size_t i = axis; i < batch.vertices.size(); i += 5)
+				values.push_back(batch.vertices[i]);
+		}
+		if (values.empty())
+			return;
+		std::sort(values.begin(), values.end());
+		lo[axis] = values[values.size() / 10] - 300.0f;
+		hi[axis] = values[values.size() - 1 - values.size() / 10] + 300.0f;
+	}
+	for (RemasterMapBatch &batch : map->batches) {
+		std::vector<float> kept;
+		for (size_t i = 0; i + 15 <= batch.vertices.size(); i += 15) {
+			const float *t = &batch.vertices[i];
+			bool far = true;
+			for (int c = 0; c < 3; c++)
+				far = far && (t[c * 5] < lo[0] || t[c * 5] > hi[0] || t[c * 5 + 2] < lo[2] || t[c * 5 + 2] > hi[2]);
+			if (!far)
+				kept.insert(kept.end(), t, t + 15);
+		}
+		batch.vertices.swap(kept);
+	}
+}
+
 }  // namespace
 
 bool RemasterMap::Matches(const void *vertices, int stride, int vertexCount) const {
@@ -189,8 +217,14 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 		size_t candidate = 0;
 		for (size_t q = a; q + 16 <= b;) {
 			const size_t size = r.U32(q + 4);
-			if (size < 16 || size > b - q)
-				break;
+			if (size < 16 || size > b - q) {
+				// Some levels (Tatooine) have data without a chunk header in the middle. Look for the
+				// next chunk that matters.
+				do {
+					q++;
+				} while (q + 16 <= b && !((r.Tag(q, "PHEN") || r.Tag(q, "RSCF")) && r.U32(q + 4) >= 16 && r.U32(q + 4) <= b - q));
+				continue;
+			}
 			const std::string tag((const char *)&file[q], 4);
 			chunks.push_back({ tag, q, size });
 			hasPhen = hasPhen || tag == "PHEN";
@@ -269,7 +303,7 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 			continue;
 		// Only these have real holes. Elsewhere the alpha channel marks glowing or glossy texels of solid surfaces.
 		const bool cutout = Contains(texture, { "bark", "burnt_tree", "leaves", "treebillboard", "bush", "plants",
-			"window", "glass", "grate", "fence", "rails", "honeycomb" });
+			"window", "glass", "grate", "fence", "rails", "honeycomb", "grass", "total_tree" });
 		const auto found = textureByName.find(texture);
 		const int textureIndex = found == textureByName.end() ? -1 : found->second;
 		const bool alphaTest = textureIndex >= 0 && cutout;
@@ -290,11 +324,6 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 				position(k - 2 + c, t[c]);
 			if (!memcmp(t[0], t[1], 12) || !memcmp(t[1], t[2], 12) || !memcmp(t[0], t[2], 12))
 				continue;
-			bool far = true;
-			for (int c = 0; c < 3; c++)
-				far = far && (t[c][0] < -250 || t[c][0] > 750 || t[c][2] < -600 || t[c][2] > 300);
-			if (far)
-				continue;
 			for (int c = 0; c < 3; c++) {
 				int16_t uv[2];
 				memcpy(uv, base + (k - 2 + c) * stride, 4);
@@ -302,6 +331,7 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 			}
 		}
 	}
+	DropBackdrops(map);
 	bool first = true;
 	for (const RemasterMapBatch &batch : map->batches) {
 		for (size_t i = 0; i + 5 <= batch.vertices.size(); i += 5) {

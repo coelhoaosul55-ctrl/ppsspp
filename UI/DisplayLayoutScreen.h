@@ -59,21 +59,6 @@ private:
 	std::deque<bool> settingsVisible_;  // vector<bool> is an insane bitpacked specialization! Not to be used with checkboxes!
 };
 
-// Strength sliders for the remaster effects, over the running game.
-class RemasterScreen : public UIBaseDialogScreen {
-public:
-	explicit RemasterScreen(const Path &filename) : UIBaseDialogScreen(filename) {}
-	bool LimitContentArea() const override { return false; }
-	bool wantBrightBackground() const override { return true; }
-	void CreateViews() override;
-	void onFinish(DialogResult reason) override;
-	void resized() override {
-		RecreateViews();
-	}
-
-	const char *tag() const override { return "Remaster"; }
-};
-
 class PostProcScreen : public UI::ListPopupScreen {
 public:
 	PostProcScreen(std::string_view title, int id, bool showStereoShaders)

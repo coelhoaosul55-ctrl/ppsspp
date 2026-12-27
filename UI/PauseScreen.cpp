@@ -790,11 +790,6 @@ void GamePauseScreen::CreateViews() {
 	mainGroup->Add(new Choice(gr->T("Display layout & effects"), ImageID("I_DISPLAY")))->OnClick.Add([this](UI::EventParams &) -> void {
 		screenManager()->push(new DisplayLayoutScreen(gamePath_));
 	});
-	if (GetGPUBackend() == GPUBackend::OPENGL && !g_Config.bSoftwareRendering && !g_Config.bSkipBufferEffects) {
-		mainGroup->Add(new Choice(gr->T("Remaster effects"), ImageID("I_DISPLAY")))->OnClick.Add([this](UI::EventParams &) -> void {
-			screenManager()->push(new RemasterScreen(gamePath_));
-		});
-	}
 	if (g_Config.bShowTouchControls) {
 		mainGroup->Add(new Choice(co->T("Edit touch control layout"), ImageID("I_CONTROLLER")))->OnClick.Add([this](UI::EventParams &) -> void {
 			screenManager()->push(new TouchControlLayoutScreen(gamePath_));

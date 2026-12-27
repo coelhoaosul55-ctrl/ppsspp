@@ -167,13 +167,27 @@ void Normalize(float *v) {
 		v[i] /= len > 0.0f ? len : 1.0f;
 }
 
-bool SunEnabled() {
-	return (g_Config.iRemasterSunShadow > 0 || g_Config.iRemasterSunLight > 0 || g_Config.iRemasterModelShadow > 0) && !g_Config.bRemasterCompare;
-}
+// The look, tuned on Elite Squadron. Percentages unless noted.
+constexpr int SUN_SHADOW = 65;
+constexpr int SUN_LIGHT = 55;
+constexpr int SUN_WARMTH = 80;
+constexpr int SUN_AZIMUTH = 359;    // Degrees.
+constexpr int SUN_ELEVATION = 40;   // Degrees above the horizon.
+constexpr int SHADOW_TINT = 0;      // Blue.
+constexpr int SHADOW_SOFTNESS = 30;
+constexpr int SHADOW_DISTANCE = 330;  // World units.
+constexpr int SHADOW_BIAS = 85;
+constexpr int SHADOW_MAP_SIZE = 4096;
+constexpr int MODEL_SHADOW = 100;
+constexpr int RELIEF = 20;          // Scenery.
+constexpr int LIGHTS = 130;
+constexpr int LIGHT_RADIUS = 8;     // World units.
+constexpr int REFLECTION = 100;
+constexpr int DOF = 80;
+constexpr int DOF_DISTANCE = 65;    // World units.
 
-// Anything that changes how the level and the models are shaded.
-bool SurfaceEnabled() {
-	return SunEnabled() || ((g_Config.iRemasterRelief > 0 || g_Config.iRemasterModelRelief > 0 || g_Config.iRemasterLights > 0) && !g_Config.bRemasterCompare);
+bool SunEnabled() {
+	return g_Config.bRemaster;
 }
 
 }  // namespace
@@ -267,7 +281,6 @@ void RemasterGLES::DeviceLost() {
 	if (copy_) { copy_->Release(); copy_ = nullptr; }
 	width_ = height_ = 0;
 	bakedMap_ = -1;
-	bakedSize_ = 0;
 	failed_ = false;
 }
 
@@ -302,13 +315,11 @@ void RemasterGLES::LoadMaps() {
 		}
 	}
 	matches_.assign(maps_.size(), 0);
-	g_remasterStatus = maps_.empty() ? StringFromFormat("No map files in PSP/SYSTEM/REMASTER/%s", gameID.c_str()) :
-		StringFromFormat("%d map file(s) read, waiting to recognize the level", (int)maps_.size());
 }
 
 void RemasterGLES::SunDirection(float out[3]) const {
-	const float azimuth = g_Config.iRemasterSunAzimuth * 3.14159265f / 180.0f;
-	const float elevation = std::max(10, std::min(90, g_Config.iRemasterSunElevation)) * 3.14159265f / 180.0f;
+	const float azimuth = SUN_AZIMUTH * 3.14159265f / 180.0f;
+	const float elevation = SUN_ELEVATION * 3.14159265f / 180.0f;
 	// World up is -Y in this game.
 	out[0] = cosf(elevation) * sinf(azimuth);
 	out[1] = -sinf(elevation);
@@ -317,7 +328,7 @@ void RemasterGLES::SunDirection(float out[3]) const {
 
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount) {
 	receiver_ = Receiver::NONE;
-	const bool enabled = SurfaceEnabled() || g_Config.iRemasterReflection > 0 || g_Config.iRemasterDOF > 0;
+	const bool enabled = g_Config.bRemaster;
 	if (!enabled || gstate.isModeClear())
 		return;
 	// Depth textures and the shaders need GLES 3.
@@ -331,8 +342,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	if (gstate.isModeThrough()) {
 		// First 2D draw over the finished scene: the HUD starts here.
 		if (sceneDraws_ >= MIN_SCENE_DRAWS) {
-			if (g_Config.iRemasterDOF > 0 && !g_Config.bRemasterCompare)
-				ApplyBlur(draw, fbman);
+			ApplyBlur(draw, fbman);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
 			SelectLights();
@@ -343,7 +353,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 
 	const bool identityView = IsIdentityView(gstate.viewMatrix);
 	// Shots, flashes and explosions: additive particles with float positions and their own colors.
-	if (g_Config.iRemasterLights > 0 && !identityView && (gstate.vertType & 0x7fffff) == 0x19f && stride == 24 &&
+	if (!identityView && (gstate.vertType & 0x7fffff) == 0x19f && stride == 24 &&
 		gstate.isAlphaBlendEnabled() && gstate.getBlendFuncB() == GE_DSTBLEND_FIXB && gstate.getFixB() == 0xffffff) {
 		AddGlows((const uint8_t *)verts, vertexCount);
 	}
@@ -355,8 +365,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		zCenter_ = getFloat24(gstate.viewportzcenter);
 		zScale_ = getFloat24(gstate.viewportzscale);
 	}
-	if (!SurfaceEnabled())
-		return;
 	if (!mapsLoaded_)
 		LoadMaps();
 
@@ -371,7 +379,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			} else if (++matches_[i] >= MIN_MAP_MATCHES) {
 				activeMap_ = (int)i;
 				receiver_ = Receiver::SCENERY;
-				g_remasterStatus = "Level recognized: " + maps_[i]->name;
 			}
 			break;
 		}
@@ -450,7 +457,7 @@ void RemasterGLES::SelectLights() {
 }
 
 bool RemasterGLES::WantsCaster() const {
-	return receiver_ == Receiver::MODEL && g_Config.iRemasterModelShadow > 0 && !g_Config.bRemasterCompare;
+	return receiver_ == Receiver::MODEL && g_Config.bRemaster;
 }
 
 void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, int stride, const u16 *indices, int count) {
@@ -585,9 +592,7 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 void RemasterGLES::UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	if (activeMap_ < 0 || failed_)
 		return;
-	const int size = 512 << std::max(1, std::min(3, g_Config.iRemasterShadowDetail));
-	if (bakedMap_ == activeMap_ && bakedSize_ == size && bakedAzimuth_ == g_Config.iRemasterSunAzimuth &&
-		bakedElevation_ == g_Config.iRemasterSunElevation)
+	if (bakedMap_ == activeMap_)
 		return;
 	// Only while the scene is being drawn to the screen, so it can be bound again afterwards.
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
@@ -597,20 +602,13 @@ void RemasterGLES::UpdateShadows(Draw::DrawContext *draw, FramebufferManagerComm
 		failed_ = true;
 		return;
 	}
-	if (bakedSize_ != size && shadow_) {
-		shadow_->Release();
-		shadow_ = nullptr;
-	}
 	if (!shadow_)
-		shadow_ = draw->CreateFramebuffer({ size, size, 1, 1, 0, true, "remaster_shadow" });
+		shadow_ = draw->CreateFramebuffer({ SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 1, 1, 0, true, "remaster_shadow" });
 	if (!shadow_ || !BakeShadowMap(draw, *maps_[activeMap_])) {
 		failed_ = true;
 		return;
 	}
 	bakedMap_ = activeMap_;
-	bakedSize_ = size;
-	bakedAzimuth_ = g_Config.iRemasterSunAzimuth;
-	bakedElevation_ = g_Config.iRemasterSunElevation;
 
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
@@ -697,13 +695,13 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program) {
 	float refl[4]{};
 	// Glossy armor, on the same models that receive shadows.
-	if (g_Config.iRemasterReflection > 0 && !g_Config.bRemasterCompare && !gstate.isModeThrough() && gstate.isLightingEnabled() &&
+	if (g_Config.bRemaster && !gstate.isModeThrough() && gstate.isLightingEnabled() &&
 		(gstate.vertType & GE_VTYPE_IDX_MASK) && IsIdentityView(gstate.viewMatrix)) {
 		// World up is -Y in this game; rotate it into camera space with the main camera.
 		refl[0] = -view_[3];
 		refl[1] = -view_[4];
 		refl[2] = -view_[5];
-		refl[3] = 0.6f * g_Config.iRemasterReflection * 0.01f;
+		refl[3] = 0.6f * REFLECTION * 0.01f;
 	}
 	render->SetUniformF(&program->u_remRefl, 4, refl);
 
@@ -723,24 +721,23 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	for (int i = 0; i < 3; i++)
 		viewSun[i] = sun[0] * view_[i] + sun[1] * view_[3 + i] + sun[2] * view_[6 + i];
 
-	const bool compare = g_Config.bRemasterCompare;
+	const bool on = g_Config.bRemaster;
 	float lightPos[16]{};
 	float lightCol[16]{};
 	int count = 0;
-	if (!compare && g_Config.iRemasterLights > 0) {
+	if (on) {
 		for (const Glow &glow : lights_) {
 			for (int i = 0; i < 3; i++)
 				lightPos[count * 4 + i] = glow.pos[0] * view_[i] + glow.pos[1] * view_[3 + i] + glow.pos[2] * view_[6 + i] + view_[9 + i];
-			lightPos[count * 4 + 3] = (float)std::max(2, g_Config.iRemasterLightRadius);
+			lightPos[count * 4 + 3] = (float)LIGHT_RADIUS;
 			// Cap the brightness, keeping the hue.
 			const float peak = std::max(1.0f, std::max(glow.color[0], std::max(glow.color[1], glow.color[2])));
 			for (int i = 0; i < 3; i++)
-				lightCol[count * 4 + i] = glow.color[i] / peak * g_Config.iRemasterLights * 0.01f;
+				lightCol[count * 4 + i] = glow.color[i] / peak * LIGHTS * 0.01f;
 			count++;
 		}
 	}
-	// Model textures have painted detail that looks noisy with the full depth.
-	extra[0] = compare ? 0.0f : (receiver_ == Receiver::MODEL ? g_Config.iRemasterModelRelief * 0.0003f : g_Config.iRemasterRelief * 0.005f);
+	extra[0] = on && receiver_ == Receiver::SCENERY ? RELIEF * 0.005f : 0.0f;
 	extra[1] = (float)count;
 	extra[2] = extra[0] > 0.0f || count > 0 ? 1.0f : 0.0f;
 	// Grass and leaves: cut-out scenery, many layers deep on screen. Light it per vertex, without relief.
@@ -787,18 +784,18 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	}
 
 	const float strength[4] = {
-		g_Config.iRemasterSunShadow * 0.01f,
-		g_Config.iRemasterSunLight * 0.01f,
-		(float)std::max(10, g_Config.iRemasterShadowDistance),
-		(0.5f + g_Config.iRemasterShadowSoftness * 0.03f) / (float)bakedSize_,
+		SUN_SHADOW * 0.01f,
+		SUN_LIGHT * 0.01f,
+		(float)SHADOW_DISTANCE,
+		(0.5f + SHADOW_SOFTNESS * 0.03f) / (float)SHADOW_MAP_SIZE,
 	};
 	// Bias in world units, turned into shadow map depth.
-	look[0] = (0.05f + g_Config.iRemasterShadowBias * 0.01f) / shadowRange_;
-	look[1] = g_Config.iRemasterSunWarmth * 0.01f;
-	look[2] = g_Config.iRemasterShadowTint * 0.01f;
+	look[0] = (0.05f + SHADOW_BIAS * 0.01f) / shadowRange_;
+	look[1] = SUN_WARMTH * 0.01f;
+	look[2] = SHADOW_TINT * 0.01f;
 	look[3] = 1.0f;
 	float dyn[4]{};
-	if (modelShadowValid_ && g_Config.iRemasterModelShadow > 0) {
+	if (modelShadowValid_) {
 		// Camera space to the model shadow map: undo the camera, then look from the sun.
 		float inverse[16]{};
 		for (int row = 0; row < 3; row++) {
@@ -817,7 +814,7 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 				fromView[col * 4 + row] = value;
 			}
 		}
-		dyn[0] = g_Config.iRemasterModelShadow * 0.01f;
+		dyn[0] = MODEL_SHADOW * 0.01f;
 		// Models shadow themselves too, and need more slack than the ground.
 		dyn[1] = (receiver_ == Receiver::MODEL ? 0.35f : 0.1f) / modelRange_;
 		dyn[2] = 1.0f / MODEL_SHADOW_SIZE;
@@ -871,9 +868,9 @@ bool RemasterGLES::ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *
 
 	BlurUB ub{};
 	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
-	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_; ub.vpz[2] = regionH; ub.vpz[3] = g_Config.iRemasterDOF * 0.01f;
+	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_; ub.vpz[2] = regionH; ub.vpz[3] = DOF * 0.01f;
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h; ub.region[2] = 1.0f / w; ub.region[3] = 1.0f / h;
-	ub.range[0] = (float)std::max(5, g_Config.iRemasterDOFDistance);
+	ub.range[0] = (float)DOF_DISTANCE;
 	ub.range[1] = ub.range[0] * 4.0f;
 
 	// One triangle covering the used part of the buffer.

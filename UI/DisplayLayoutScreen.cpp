@@ -15,7 +15,6 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
-#include <array>
 #include <algorithm>
 
 #include "Common/System/Display.h"
@@ -39,7 +38,6 @@
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Common/Data/Text/I18n.h"
 #include "UI/DisplayLayoutScreen.h"
-#include "GPU/GLES/RemasterMap.h"
 #include "UI/EmuScreen.h"
 #include "UI/Background.h"
 #include "UI/MiscViews.h"
@@ -637,83 +635,4 @@ void PostProcScreen::OnCompleted(DialogResult result) {
 			System_PostUIMessage(UIMessage::GPU_CONFIG_CHANGED);
 		}
 	}
-}
-
-void RemasterScreen::CreateViews() {
-	using namespace UI;
-
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
-
-	g_Config.bRemasterCompare = false;
-
-	root_ = new AnchorLayout(new LayoutParams(FILL_PARENT, FILL_PARENT));
-	root_->SetExclusiveTouch(true);
-
-	const bool portrait = GetDeviceOrientation() == DeviceOrientation::Portrait;
-	ScrollView *scroll = new ScrollView(ORIENT_VERTICAL, portrait ?
-		new AnchorLayoutParams(FILL_PARENT, 340.0f, 0.f, NONE, 0.f, 0.f) :
-		new AnchorLayoutParams(360.0f, FILL_PARENT, NONE, 0.f, 0.f, 0.f));
-	LinearLayout *panel = new LinearLayout(ORIENT_VERTICAL);
-	panel->SetBG(Drawable(GetBackgroundColorWithAlpha(*screenManager()->getUIContext())));
-	scroll->Add(panel);
-	root_->Add(scroll);
-
-	panel->Add(new Choice(di->T("Back"), ImageID("I_CHEVRON_LEFT")))->OnClick.Handle<UIScreen>(this, &UIScreen::OnBack);
-
-	panel->Add(new CheckBox(&g_Config.bRemasterCompare, gr->T("Show original")));
-	panel->Add(new TextView(g_remasterStatus.empty() ? "Turn on the sun to read the map files" : g_remasterStatus,
-		new LinearLayoutParams(Margins(12, 6, 12, 6))));
-
-	// Shadows, sun light, shadow detail, shadow distance, reflection, blur.
-	auto preset = [this, panel, gr](const char *name, const std::array<int, 10> &v) {
-		panel->Add(new Choice(gr->T(name)))->OnClick.Add([this, v](UI::EventParams &) {
-			g_Config.iRemasterSunShadow = v[0];
-			g_Config.iRemasterSunLight = v[1];
-			g_Config.iRemasterShadowDetail = v[2];
-			g_Config.iRemasterShadowDistance = v[3];
-			g_Config.iRemasterReflection = v[4];
-			g_Config.iRemasterDOF = v[5];
-			g_Config.iRemasterRelief = v[6];
-			g_Config.iRemasterLights = v[7];
-			g_Config.iRemasterModelShadow = v[8];
-			g_Config.iRemasterModelRelief = v[9];
-		});
-	};
-	preset("Preset: light", { 60, 0, 1, 90, 100, 0, 0, 60, 0, 0 });
-	preset("Preset: medium", { 70, 30, 2, 160, 100, 0, 100, 100, 60, 60 });
-	preset("Preset: pretty", { 75, 45, 3, 300, 100, 80, 150, 130, 75, 90 });
-	preset("Turn all off", { 0, 0, 2, 150, 0, 0, 0, 0, 0, 0 });
-
-	auto slider = [panel, gr](const char *name, int *value, int lo, int hi, int step) {
-		panel->Add(new TextView(gr->T(name), new LinearLayoutParams(Margins(12, 10, 12, 0))));
-		panel->Add(new Slider(value, lo, hi, step, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(6, 0))));
-	};
-	panel->Add(new ItemHeader(gr->T("Sun")));
-	slider("Shadow strength", &g_Config.iRemasterSunShadow, 0, 100, 5);
-	slider("Sun light", &g_Config.iRemasterSunLight, 0, 100, 5);
-	slider("Sun warmth", &g_Config.iRemasterSunWarmth, 0, 100, 5);
-	slider("Sun direction (degrees)", &g_Config.iRemasterSunAzimuth, 0, 359, 1);
-	slider("Sun height (degrees)", &g_Config.iRemasterSunElevation, 10, 90, 1);
-	panel->Add(new ItemHeader(gr->T("Shadows")));
-	slider("Blue tint", &g_Config.iRemasterShadowTint, 0, 100, 5);
-	slider("Softness", &g_Config.iRemasterShadowSoftness, 0, 100, 5);
-	slider("Distance", &g_Config.iRemasterShadowDistance, 20, 400, 10);
-	slider("Detail (1 to 3)", &g_Config.iRemasterShadowDetail, 1, 3, 1);
-	slider("Character and vehicle shadows", &g_Config.iRemasterModelShadow, 0, 100, 5);
-	slider("Acne correction", &g_Config.iRemasterShadowBias, 0, 100, 5);
-	panel->Add(new ItemHeader(gr->T("Relief and lights")));
-	slider("Scenery relief", &g_Config.iRemasterRelief, 0, 300, 10);
-	slider("Character and vehicle relief", &g_Config.iRemasterModelRelief, 0, 300, 10);
-	slider("Shot and explosion light", &g_Config.iRemasterLights, 0, 300, 10);
-	slider("Light reach", &g_Config.iRemasterLightRadius, 4, 60, 2);
-	panel->Add(new ItemHeader(gr->T("Armor and distance")));
-	slider("Armor reflections", &g_Config.iRemasterReflection, 0, 200, 5);
-	slider("Distance blur", &g_Config.iRemasterDOF, 0, 200, 5);
-	slider("Blur starts at", &g_Config.iRemasterDOFDistance, 5, 200, 5);
-}
-
-void RemasterScreen::onFinish(DialogResult reason) {
-	g_Config.bRemasterCompare = false;
-	g_Config.Save("RemasterScreen::onFinish");
 }

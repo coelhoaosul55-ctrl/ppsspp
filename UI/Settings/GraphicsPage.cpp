@@ -379,9 +379,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 
 	if (GetGPUBackend() == GPUBackend::OPENGL) {
 		page->Header("Remaster (experimental)");
-		page->Choice("Adjust remaster effects").OpensScreen().OnClick([host](UI::EventParams &) {
-			host->PageScreenManager()->push(new RemasterScreen(host->PageGamePath()));
-		});
+		page->Bool(&g_Config.bRemaster, "Remaster").Disabled(&g_Config.bSoftwareRendering);
 	}
 
 #if PPSSPP_PLATFORM(ANDROID) || PPSSPP_PLATFORM(IOS)

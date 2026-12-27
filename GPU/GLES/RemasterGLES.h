@@ -90,9 +90,6 @@ private:
 	float lightMatrix_[16]{};
 	float shadowRange_ = 1.0f;
 	int bakedMap_ = -1;
-	int bakedAzimuth_ = 0;
-	int bakedElevation_ = 0;
-	int bakedSize_ = 0;
 
 	Draw::Pipeline *caster_ = nullptr;
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.

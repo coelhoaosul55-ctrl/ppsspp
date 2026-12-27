@@ -56,6 +56,3 @@ struct RemasterMap {
 };
 
 bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map);
-
-// One line for the UI about what was found.
-extern std::string g_remasterStatus;
