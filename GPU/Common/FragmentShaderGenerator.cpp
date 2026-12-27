@@ -443,6 +443,8 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "uniform highp vec4 u_remLook;\n");  // bias, warmth, blue shadows, on
 			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_fs);
 			WRITE(p, "%s highp vec3 v_remView;\n", compat.varying_fs);
+			WRITE(p, "%s mediump vec3 v_remTint;\n", compat.varying_fs);
+			WRITE(p, "%s mediump vec3 v_remGlow;\n", compat.varying_fs);
 			WRITE(p, "uniform highp vec4 u_remViewSun;\n");
 			WRITE(p, "uniform highp vec4 u_remExtra;\n");  // relief depth, number of lights, on
 			WRITE(p, "uniform highp mat4 u_remLightPos;\n");  // Columns: camera-space position, radius.
@@ -978,7 +980,11 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
 			WRITE(p, "  vec3 unshaded = v.rgb;\n");
-			WRITE(p, "  if (u_remLook.w > 0.0) {\n");
+			// Grass and leaves arrive already lit by the vertex shader.
+			WRITE(p, "  if (u_remExtra.w > 0.0) {\n");
+			WRITE(p, "    v.rgb = min(v.rgb * v_remTint, 1.0);\n");
+			WRITE(p, "    glow = v_remGlow;\n");
+			WRITE(p, "  } else if (u_remLook.w > 0.0) {\n");
 			WRITE(p, "    highp vec3 c = v_remShadow.xyz;\n");
 			WRITE(p, "    float lit = 1.0;\n");
 			WRITE(p, "    if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {\n");

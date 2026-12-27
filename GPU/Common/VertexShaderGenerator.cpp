@@ -367,6 +367,16 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			if (compat.shaderLanguage == GLSL_3xx) {
 				WRITE(p, "uniform highp mat4 u_remShadowMat;\n");
 				WRITE(p, "uniform highp vec4 u_remSunDir;\n");
+				// Grass and leaves are lit here, once per vertex. Same declarations as in the fragment shader.
+				WRITE(p, "uniform highp sampler2DShadow u_remShadowMap;\n");
+				WRITE(p, "uniform highp sampler2DShadow u_remDynMap;\n");
+				WRITE(p, "uniform highp mat4 u_remDynMat;\n");
+				WRITE(p, "uniform highp mat4 u_remLightPos;\n");
+				WRITE(p, "uniform highp mat4 u_remLightCol;\n");
+				WRITE(p, "uniform highp vec4 u_remExtra;\n");
+				WRITE(p, "uniform highp vec4 u_remSun;\n");
+				WRITE(p, "uniform highp vec4 u_remLook;\n");
+				WRITE(p, "uniform highp vec4 u_remDyn;\n");
 			}
 			*uniformMask |= DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX;
 			if (doTextureTransform) {
@@ -447,6 +457,8 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "%s highp vec4 v_remShadow;\n", compat.varying_vs);
 			WRITE(p, "%s highp vec3 v_remView;\n", compat.varying_vs);
+			WRITE(p, "%s mediump vec3 v_remTint;\n", compat.varying_vs);
+			WRITE(p, "%s mediump vec3 v_remGlow;\n", compat.varying_vs);
 		}
 	}
 
@@ -527,6 +539,8 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "  v_remShadow = vec4(0.0);\n");
 			WRITE(p, "  v_remView = vec3(0.0);\n");
+			WRITE(p, "  v_remTint = vec3(1.0);\n");
+			WRITE(p, "  v_remGlow = vec3(0.0);\n");
 		}
 
 		// If non-through, the viewport has already been applied here.
@@ -563,6 +577,36 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		}
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "  v_remView = viewPos.xyz;\n");
+			WRITE(p, "  v_remTint = vec3(1.0);\n");
+			WRITE(p, "  v_remGlow = vec3(0.0);\n");
+			WRITE(p, "  if (u_remExtra.w > 0.0) {\n");
+			// Grass has no useful normal, so lights reach it from any side.
+			WRITE(p, "    for (int i = 0; i < int(u_remExtra.y); i++) {\n");
+			WRITE(p, "      float fall = clamp(1.0 - length(u_remLightPos[i].xyz - v_remView) / u_remLightPos[i].w, 0.0, 1.0);\n");
+			WRITE(p, "      v_remGlow += u_remLightCol[i].rgb * fall * fall * 0.65;\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "    if (u_remLook.w > 0.0) {\n");
+			WRITE(p, "      highp vec3 c = v_remShadow.xyz;\n");
+			WRITE(p, "      float lit = 1.0;\n");
+			// The blades stand on the ground, so they need more slack than a single surface.
+			WRITE(p, "      if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0)\n");
+			WRITE(p, "        lit = textureLod(u_remShadowMap, vec3(c.xy, c.z - u_remLook.x * 2.0), 0.0);\n");
+			WRITE(p, "      float near = 1.0 - smoothstep(0.7 * u_remSun.z, u_remSun.z, -v_remView.z);\n");
+			WRITE(p, "      vec3 dark = mix(vec3(0.45), vec3(0.36, 0.45, 0.62), u_remLook.z);\n");
+			WRITE(p, "      vec3 warm = mix(vec3(0.6), vec3(0.75, 0.6, 0.38), u_remLook.y);\n");
+			WRITE(p, "      float shade = (1.0 - lit) * u_remSun.x;\n");
+			WRITE(p, "      if (u_remDyn.x > 0.0) {\n");
+			WRITE(p, "        highp vec3 m = (u_remDynMat * vec4(v_remView, 1.0)).xyz;\n");
+			WRITE(p, "        if (m.x > 0.0 && m.y > 0.0 && m.x < 1.0 && m.y < 1.0 && m.z < 1.0) {\n");
+			WRITE(p, "          float open = textureLod(u_remDynMap, vec3(m.xy, m.z - u_remDyn.y), 0.0);\n");
+			WRITE(p, "          shade = max(shade, (1.0 - open) * u_remDyn.x);\n");
+			WRITE(p, "          lit = min(lit, open);\n");
+			WRITE(p, "        }\n");
+			WRITE(p, "      }\n");
+			WRITE(p, "      v_remTint = mix(vec3(1.0), dark, shade * near);\n");
+			WRITE(p, "      v_remTint *= 1.0 + u_remSun.y * sqrt(clamp(v_remShadow.w, 0.0, 1.0)) * mix(1.0, lit, near) * warm;\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "  }\n");
 		}
 		if (useSimpleStereo && !gstate_c.Use(GPU_USE_VIRTUAL_REALITY)) {
 			float ipd = 0.065f;

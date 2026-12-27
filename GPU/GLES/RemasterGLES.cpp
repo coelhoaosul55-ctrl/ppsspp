@@ -743,6 +743,12 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	extra[0] = compare ? 0.0f : (receiver_ == Receiver::MODEL ? g_Config.iRemasterModelRelief * 0.0003f : g_Config.iRemasterRelief * 0.005f);
 	extra[1] = (float)count;
 	extra[2] = extra[0] > 0.0f || count > 0 ? 1.0f : 0.0f;
+	// Grass and leaves: cut-out scenery, many layers deep on screen. Light it per vertex, without relief.
+	if (receiver_ == Receiver::SCENERY && gstate.isAlphaTestEnabled() && !gstate.isAlphaBlendEnabled()) {
+		extra[0] = 0.0f;
+		extra[2] = 0.0f;
+		extra[3] = 1.0f;
+	}
 	render->SetUniformF(&program->u_remExtra, 4, extra);
 	render->SetUniformF(&program->u_remViewSun, 4, viewSun);
 	if (count > 0) {
