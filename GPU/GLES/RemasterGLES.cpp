@@ -28,6 +28,8 @@
 #include "Common/Log.h"
 #include "Common/StringUtils.h"
 #include "Core/Config.h"
+#include "Core/ELF/ParamSFO.h"
+#include "Core/System.h"
 #include "Core/Util/PathUtil.h"
 #include "GPU/Common/DrawEngineCommon.h"
 #include "GPU/Common/FramebufferManagerCommon.h"
@@ -271,10 +273,19 @@ void RemasterGLES::DeviceLost() {
 
 void RemasterGLES::LoadMaps() {
 	mapsLoaded_ = true;
-	const Path dir = GetSysDirectory(DIRECTORY_SYSTEM) / "REMASTER";
-	File::CreateFullPath(dir);
+	// Each game has its own folder, PSP/SYSTEM/REMASTER/<game id>. Files directly in REMASTER are still read.
+	const Path root = GetSysDirectory(DIRECTORY_SYSTEM) / "REMASTER";
+	const std::string gameID = g_paramSFO.GetDiscID();
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(dir, &files);
+	File::GetFilesInDir(root, &files);
+	if (!gameID.empty()) {
+		File::CreateFullPath(root / gameID);
+		std::vector<File::FileInfo> gameFiles;
+		File::GetFilesInDir(root / gameID, &gameFiles);
+		files.insert(files.end(), gameFiles.begin(), gameFiles.end());
+	} else {
+		File::CreateFullPath(root);
+	}
 	for (const File::FileInfo &info : files) {
 		if (info.isDirectory || !endsWithNoCase(info.name, ".psp") || info.size > 32 * 1024 * 1024)
 			continue;
@@ -291,7 +302,7 @@ void RemasterGLES::LoadMaps() {
 		}
 	}
 	matches_.assign(maps_.size(), 0);
-	g_remasterStatus = maps_.empty() ? "No map files in PSP/SYSTEM/REMASTER" :
+	g_remasterStatus = maps_.empty() ? StringFromFormat("No map files in PSP/SYSTEM/REMASTER/%s", gameID.c_str()) :
 		StringFromFormat("%d map file(s) read, waiting to recognize the level", (int)maps_.size());
 }
 
