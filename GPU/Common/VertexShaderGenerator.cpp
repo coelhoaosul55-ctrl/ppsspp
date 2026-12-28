@@ -390,6 +390,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 				WRITE(p, "uniform highp vec4 u_remSun;\n");
 				WRITE(p, "uniform highp vec4 u_remLook;\n");
 				WRITE(p, "uniform highp vec4 u_remDyn;\n");
+				WRITE(p, "uniform highp vec4 u_remSkinUp;\n");  // Camera-space up, height offset.
 			}
 			*uniformMask |= DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX;
 			if (doTextureTransform) {
@@ -472,6 +473,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "%s highp vec3 v_remView;\n", compat.varying_vs);
 			WRITE(p, "%s mediump vec3 v_remTint;\n", compat.varying_vs);
 			WRITE(p, "%s mediump vec3 v_remGlow;\n", compat.varying_vs);
+			WRITE(p, "%s highp vec4 v_remSkin;\n", compat.varying_vs);
 		}
 	}
 
@@ -554,6 +556,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "  v_remView = vec3(0.0);\n");
 			WRITE(p, "  v_remTint = vec3(1.0);\n");
 			WRITE(p, "  v_remGlow = vec3(0.0);\n");
+			WRITE(p, "  v_remSkin = vec4(0.0);\n");
 		}
 
 		// If non-through, the viewport has already been applied here.
@@ -572,6 +575,8 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 		}
 		if (compat.shaderLanguage == GLSL_3xx) {
 			WRITE(p, "  v_remShadow = vec4((u_remShadowMat * vec4(worldpos, 1.0)).xyz, dot(worldnormal, u_remSunDir.xyz));\n");
+			// Snow and dust stick to the model: its own coordinates, at world size, and how much it faces up.
+			WRITE(p, "  v_remSkin = vec4(position * length(mul(vec4(1.0, 0.0, 0.0, 0.0), u_world).xyz), dot(worldnormal, u_remSkinUp.xyz));\n");
 		}
 		if (enableLighting || doShadeMapping) {
 			// The viewer is at infinity along view space +z: in world space, the view matrix's third column.

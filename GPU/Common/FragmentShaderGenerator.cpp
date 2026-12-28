@@ -467,6 +467,17 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "uniform highp sampler2DShadow u_remDynMap;\n");  // Shadows of characters and vehicles.
 			WRITE(p, "uniform highp mat4 u_remDynMat;\n");
 			WRITE(p, "uniform highp vec4 u_remDyn;\n");  // strength, bias, texel size
+			// Snow or dust on characters and vehicles.
+			WRITE(p, "uniform highp vec4 u_remSkin;\n");  // 1 snow, 2 dust
+			WRITE(p, "uniform highp vec4 u_remSkinUp;\n");
+			WRITE(p, "%s highp vec4 v_remSkin;\n", compat.varying_fs);
+			WRITE(p, "highp float remHash(highp vec3 p) { p = fract(p * 0.3183099 + 0.1) * 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n");
+			WRITE(p, "highp float remNoise(highp vec3 x) {\n");
+			WRITE(p, "  highp vec3 i = floor(x), f = fract(x);\n");
+			WRITE(p, "  f = f * f * (3.0 - 2.0 * f);\n");
+			WRITE(p, "  return mix(mix(mix(remHash(i), remHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(remHash(i + vec3(0.0, 1.0, 0.0)), remHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),\n");
+			WRITE(p, "             mix(mix(remHash(i + vec3(0.0, 0.0, 1.0)), remHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(remHash(i + vec3(0.0, 1.0, 1.0)), remHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);\n");
+			WRITE(p, "}\n");
 		}
 
 		if (!enableFragmentTestCache) {
@@ -1054,6 +1065,24 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      highp float d = max(length(to), 0.001);\n");
 			WRITE(p, "      float fall = clamp(1.0 - d / u_remLightPos[i].w, 0.0, 1.0);\n");
 			WRITE(p, "      glow += u_remLightCol[i].rgb * fall * fall * (0.3 + 0.7 * max(dot(bumped, to / d), 0.0));\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "  }\n");
+			WRITE(p, "  if (u_remSkin.x > 0.0) {\n");
+			WRITE(p, "    float grain = remNoise(v_remSkin.xyz * 5.0) * 0.65 + remNoise(v_remSkin.xyz * 17.0) * 0.35;\n");
+			WRITE(p, "    highp float height = dot(v_remView, u_remSkinUp.xyz) + u_remSkinUp.w;\n");
+			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
+			WRITE(p, "    if (u_remSkin.x < 1.5) {\n");
+			// Snow settles on what faces up, and clings to the boots.
+			WRITE(p, "      float cover = smoothstep(0.1, 0.55, v_remSkin.w + (grain - 0.5) * 1.3);\n");
+			WRITE(p, "      cover = max(cover, (1.0 - smoothstep(0.1, 0.6, height)) * smoothstep(0.3, 0.6, grain));\n");
+			// A light frosting everywhere, so it shows on white armor too.
+			WRITE(p, "      cover = max(cover, 0.6 * smoothstep(0.58, 0.72, grain));\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.85 + 0.3 * grain), cover * 0.95);\n");
+			WRITE(p, "    } else {\n");
+			// Dust is kicked up from the ground, so it thins out with height.
+			WRITE(p, "      float cover = (1.0 - smoothstep(0.1, 1.5, height)) * smoothstep(0.25, 0.7, grain);\n");
+			WRITE(p, "      cover = max(cover, 0.55 * smoothstep(0.42, 0.7, grain));\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8);\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
 			WRITE(p, "  vec3 unshaded = v.rgb;\n");

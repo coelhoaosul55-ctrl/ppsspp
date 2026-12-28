@@ -21,6 +21,7 @@
 // Games without level files get sun shadows from what they draw, and the distance blur.
 #pragma once
 
+#include <unordered_map>
 #include <memory>
 #include <vector>
 
@@ -81,6 +82,9 @@ private:
 	void RememberViewport();
 	// Does it snow here? Only outdoors on Hoth.
 	bool Snowing() const;
+	// What settles on characters and vehicles here: 0 nothing, 1 snow, 2 dust.
+	int SkinKind() const;
+	void ApplySkin(GLRenderManager *render, LinkedShader *program);
 	// Finds the highest solid surface over every spot of the level, so snow stays out from under roofs.
 	void BuildRoofs(const RemasterMap &map);
 	bool Sheltered(const float *position) const;
@@ -134,6 +138,9 @@ private:
 	Draw::Pipeline *dust_ = nullptr;
 	const RemasterMap *roofMap_ = nullptr;  // The level roofs_ was built from.
 	std::vector<float> roofs_;              // Heights (the game's up is -Y), one per unit of ground.
+	// Lowest point of the models over each spot of ground, from the last frame: where their feet are.
+	std::unordered_map<uint64_t, float> feet_;
+	float modelCenter_[3]{};                // World position of the model being drawn.
 	int roofWidth_ = 0, roofDepth_ = 0;
 	float roofX_ = 0.0f, roofZ_ = 0.0f;
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.

@@ -133,6 +133,8 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	queries.push_back({ &u_remDynMap, "u_remDynMap" });
 	queries.push_back({ &u_remDynMat, "u_remDynMat" });
 	queries.push_back({ &u_remDyn, "u_remDyn" });
+	queries.push_back({ &u_remSkin, "u_remSkin" });
+	queries.push_back({ &u_remSkinUp, "u_remSkinUp" });
 	queries.push_back({ &u_remLightPos, "u_remLightPos" });
 	queries.push_back({ &u_remLightCol, "u_remLightCol" });
 	queries.push_back({ &u_view, "u_view" });

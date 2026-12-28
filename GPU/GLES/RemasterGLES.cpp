@@ -611,6 +611,7 @@ void RemasterGLES::LoadDiscMaps() {
 	}
 	// The list changed: recognize the level again.
 	activeMap_ = -1;
+	roofMap_ = nullptr;
 	bakedMap_ = -1;
 	matches_.assign(maps_.size(), 0);
 }
@@ -834,6 +835,7 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		return;
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
+	const size_t drawStart = casters_.size();
 	for (int first = 0; first + 3 <= count && casters_.size() < MAX_CASTER_FLOATS; first += strip ? 1 : 3) {
 		for (int corner = 0; corner < 3; corner++) {
 			const int index = indices ? indices[first + corner] : first + corner;
@@ -857,6 +859,15 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 				break;
 			}
 		}
+	}
+	if (casters_.size() > drawStart) {
+		float sum[3]{};
+		for (size_t i = drawStart; i < casters_.size(); i += 5) {
+			for (int k = 0; k < 3; k++)
+				sum[k] += casters_[i + k];
+		}
+		for (int k = 0; k < 3; k++)
+			modelCenter_[k] = sum[k] * 5.0f / (float)(casters_.size() - drawStart);
 	}
 }
 
@@ -902,11 +913,26 @@ void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const floa
 	out[15] = 1.0f;
 }
 
+// Which square of ground a position is over, or one of its neighbors.
+static uint64_t FootCell(float x, float z, int dx, int dz) {
+	const uint32_t cellX = (uint32_t)((int)floorf(x / 1.2f) + dx), cellZ = (uint32_t)((int)floorf(z / 1.2f) + dz);
+	return ((uint64_t)cellX << 32) | cellZ;
+}
+
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
 	std::vector<float> casters;
 	casters.swap(casters_);
+	feet_.clear();
+	if (SkinKind() != 0) {
+		for (size_t i = 0; i + 5 <= casters.size(); i += 5) {
+			// Up is -Y.
+			auto found = feet_.emplace(FootCell(casters[i], casters[i + 2], 0, 0), -casters[i + 1]);
+			if (!found.second)
+				found.first->second = std::min(found.first->second, -casters[i + 1]);
+		}
+	}
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (casters.empty() || failed_ || !vfb || !vfb->fbo)
 		return;
@@ -1073,6 +1099,7 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 		refl[3] = 0.6f * REFLECTION * 0.01f;
 	}
 	render->SetUniformF(&program->u_remRefl, 4, refl);
+	ApplySkin(render, program);
 
 	float look[4]{};
 	float extra[4]{};
@@ -1678,4 +1705,38 @@ bool RemasterGLES::Sheltered(const float *position) const {
 	if (x < 0 || z < 0 || x >= roofWidth_ || z >= roofDepth_)
 		return false;
 	return -position[1] < roofs_[(size_t)z * roofWidth_ + x] - 0.3f;
+}
+
+int RemasterGLES::SkinKind() const {
+	if (!ActiveMapIs("gr"))
+		return 0;
+	if (Snowing())
+		return 1;
+	return startsWithNoCase(maps_[activeMap_]->name, "ttn") ? 2 : 0;
+}
+
+void RemasterGLES::ApplySkin(GLRenderManager *render, LinkedShader *program) {
+	float skin[4]{};
+	float up[4]{};
+	// Only the models: characters and vehicles.
+	if (g_Config.bRemaster && receiver_ == Receiver::MODEL)
+		skin[0] = (float)SkinKind();
+	if (skin[0] > 0.0f) {
+		// World up is -Y; rotate it into camera space with the main camera.
+		for (int k = 0; k < 3; k++)
+			up[k] = -view_[3 + k];
+		// The lowest point around this part of the model, to measure height from.
+		float ground = 1e9f;
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				auto found = feet_.find(FootCell(modelCenter_[0], modelCenter_[2], dx, dz));
+				if (found != feet_.end())
+					ground = std::min(ground, found->second);
+			}
+		}
+		// Unknown on the first frame: count it as high up.
+		up[3] = ground < 1e8f ? -Dot(up, &view_[9]) - ground : 1e3f;
+	}
+	render->SetUniformF(&program->u_remSkin, 4, skin);
+	render->SetUniformF(&program->u_remSkinUp, 4, up);
 }
