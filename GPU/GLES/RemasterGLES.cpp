@@ -68,7 +68,7 @@ constexpr float LIVE_SHADOW = 0.8f;
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
-constexpr int SNOW_COUNT = 3500;
+constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
 
@@ -1607,10 +1607,10 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	DustUB ub{};
 	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
 	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
-	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.85f;
+	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.6f;
 	ub.range[0] = 10.0f; ub.range[1] = 14.0f;
 	if (snow) {
-		ub.color[0] = 0.94f; ub.color[1] = 0.96f; ub.color[2] = 1.0f; ub.color[3] = 0.9f;
+		ub.color[0] = 0.94f; ub.color[1] = 0.96f; ub.color[2] = 1.0f; ub.color[3] = 1.0f;
 		ub.range[0] = 13.0f; ub.range[1] = 18.0f;
 	}
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
