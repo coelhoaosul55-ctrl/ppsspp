@@ -28,6 +28,7 @@
 #include "Common/GPU/Shader.h"
 #include "Common/Log.h"
 #include "Common/StringUtils.h"
+#include "Common/TimeUtil.h"
 #include "Core/Config.h"
 #include "Core/ELF/ParamSFO.h"
 #include "Core/FileSystems/MetaFileSystem.h"
@@ -63,6 +64,10 @@ constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
 constexpr float LIVE_SHADOW = 0.8f;
+// Floating motes, in the game's units: they fill a cube around the camera and repeat beyond it.
+constexpr int DUST_COUNT = 900;
+constexpr float DUST_BOX = 28.0f;
+constexpr float DUST_RADIUS = 0.04f;
 
 struct CasterUB {
 	float light[16];
@@ -218,6 +223,56 @@ void main() {
   fragColor = vec4(mix(vec3(1.0), vec3(0.45, 0.48, 0.6), shade), 1.0);
 }
 )";
+
+const char *const dustVsSource = R"(
+in vec3 a_position;
+in vec2 a_texcoord0;
+uniform vec4 u_region;
+out vec2 v_corner;
+out vec2 v_uv;
+out float v_z;
+void main() {
+  v_corner = a_texcoord0;
+  v_uv = (a_position.xy * 0.5 + 0.5) * u_region.xy;
+  v_z = a_position.z;
+  gl_Position = vec4(a_position.xy, 0.0, 1.0);
+}
+)";
+
+// A soft round mote that fades into whatever it goes behind.
+const char *const dustFsSource = R"(
+uniform sampler2D s_depth;
+uniform vec4 u_zrow, u_vpz, u_color;
+in vec2 v_corner;
+in vec2 v_uv;
+in float v_z;
+out vec4 fragColor;
+
+void main() {
+  float d = texture(s_depth, v_uv).r;
+  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
+  float sceneZ = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
+  float open = d * 65536.0 < 2.0 ? 1.0 : clamp((v_z - sceneZ) * 2.0, 0.0, 1.0);
+  float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
+  // Neither in the player's face nor popping in at the edge of the cube.
+  float range = smoothstep(1.0, 3.0, -v_z) * (1.0 - smoothstep(10.0, 14.0, -v_z));
+  fragColor = vec4(u_color.rgb, u_color.a * open * round * range);
+}
+)";
+
+struct DustUB {
+	float zrow[4];
+	float vpz[4];
+	float color[4];
+	float region[4];
+};
+
+const UniformBufferDesc dustUBDesc{ sizeof(DustUB), {
+	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(DustUB, zrow) },
+	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(DustUB, vpz) },
+	{ "u_color", -1, 2, UniformType::FLOAT4, offsetof(DustUB, color) },
+	{ "u_region", -1, 3, UniformType::FLOAT4, offsetof(DustUB, region) },
+} };
 
 struct GroundUB {
 	float light[16];
@@ -413,6 +468,18 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	static const SamplerDef groundSamplers[] = { { 0, "s_depth" }, { 1, "s_shadow" }, { 2, "s_far" } };
 	PipelineDesc groundDesc{ Primitive::TRIANGLE_LIST, { groundVs, groundFs }, blurLayout, noDepth, multiply, raster, &groundUBDesc, groundSamplers };
 	ground_ = draw->CreateGraphicsPipeline(groundDesc, "remaster_ground");
+	ShaderModule *dustVs = compile(ShaderStage::Vertex, dustVsSource, "remaster_dust_vs");
+	ShaderModule *dustFs = compile(ShaderStage::Fragment, dustFsSource, "remaster_dust_fs");
+	if (dustVs && dustFs) {
+		BlendState *over = draw->CreateBlendState({ true, 0x7,
+			Draw::BlendFactor::SRC_ALPHA, Draw::BlendFactor::ONE_MINUS_SRC_ALPHA, Draw::BlendOp::ADD, Draw::BlendFactor::ZERO, Draw::BlendFactor::ONE, Draw::BlendOp::ADD });
+		static const SamplerDef dustSamplers[] = { { 0, "s_depth" } };
+		PipelineDesc dustDesc{ Primitive::TRIANGLE_LIST, { dustVs, dustFs }, casterLayout, noDepth, over, raster, &dustUBDesc, dustSamplers };
+		dust_ = draw->CreateGraphicsPipeline(dustDesc, "remaster_dust");
+		over->Release();
+		dustVs->Release();
+		dustFs->Release();
+	}
 	multiply->Release();
 	groundVs->Release();
 	groundFs->Release();
@@ -438,7 +505,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	depthWrite->Release();
 	noDepth->Release();
 	raster->Release();
-	return caster_ && erase_ && blur_ && ground_ && nearest_ && repeat_;
+	return caster_ && erase_ && blur_ && ground_ && dust_ && nearest_ && repeat_;
 }
 
 void RemasterGLES::DeviceLost() {
@@ -446,6 +513,7 @@ void RemasterGLES::DeviceLost() {
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
+	if (dust_) { dust_->Release(); dust_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
 	if (repeat_) { repeat_->Release(); repeat_ = nullptr; }
@@ -584,6 +652,9 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// Its distances mean nothing in a game with units of its own.
 			if (!generic_ && !ActiveMapIs("sp"))
 				ApplyBlur(draw, fbman);
+			// After the blur, which would smear them with what is behind. Space has no air.
+			if (!ActiveMapIs("sp"))
+				ApplyDust(draw, fbman);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
 			SelectLights();
@@ -606,6 +677,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		memcpy(proj_, gstate.projMatrix, sizeof(proj_));
 		zCenter_ = getFloat24(gstate.viewportzcenter);
 		zScale_ = getFloat24(gstate.viewportzscale);
+		RememberViewport();
 	}
 	if (!mapsLoaded_)
 		LoadMaps();
@@ -1207,12 +1279,7 @@ void RemasterGLES::OnGenericDraw(bool identityView) {
 		memcpy(proj_, gstate.projMatrix, sizeof(proj_));
 		zCenter_ = getFloat24(gstate.viewportzcenter);
 		zScale_ = getFloat24(gstate.viewportzscale);
-		vpXScale_ = gstate.getViewportXScale();
-		vpYScale_ = gstate.getViewportYScale();
-		vpXCenter_ = gstate.getViewportXCenter();
-		vpYCenter_ = gstate.getViewportYCenter();
-		offsetX_ = gstate.getOffsetX();
-		offsetY_ = gstate.getOffsetY();
+		RememberViewport();
 	}
 	// The sun may come with either kind of view: some games put the camera into the world matrix.
 	if (gstate.isLightingEnabled()) {
@@ -1441,6 +1508,102 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 	fbman->RebindFramebuffer("after remaster live shadows");
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return true;
+}
+
+void RemasterGLES::RememberViewport() {
+	vpXScale_ = gstate.getViewportXScale();
+	vpYScale_ = gstate.getViewportYScale();
+	vpXCenter_ = gstate.getViewportXCenter();
+	vpYCenter_ = gstate.getViewportYCenter();
+	offsetX_ = gstate.getOffsetX();
+	offsetY_ = gstate.getOffsetY();
+}
+
+// The motes live in the world, so the camera moves through them. They are projected here and drawn as small squares.
+bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
+	if (failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
+		return false;
+	if (!caster_ && !CreateObjects(draw)) {
+		failed_ = true;
+		return false;
+	}
+	int w, h;
+	float scale;
+	if (!PrepareCopy(draw, vfb, &w, &h, &scale))
+		return false;
+
+	float camera[3];
+	for (int k = 0; k < 3; k++)
+		camera[k] = -Dot(&view_[k * 3], &view_[9]);
+	const double time = time_now_d();
+	std::vector<float> quads;
+	quads.reserve(DUST_COUNT * 30);
+	u32 seed = 1;
+	auto next = [&seed]() {
+		seed = seed * 1664525u + 1013904223u;
+		return (float)(seed >> 8) / 16777216.0f;
+	};
+	for (int i = 0; i < DUST_COUNT; i++) {
+		float offset[3];
+		for (int k = 0; k < 3; k++) {
+			// Each drifts its own way, slowly, with a little wandering.
+			const float start = next() * DUST_BOX;
+			const float speed = (next() - 0.5f) * 0.5f;
+			const float phase = next() * 6.2831853f;
+			const float p = start + (float)fmod(time * speed, (double)DUST_BOX) + 0.15f * sinf((float)fmod(time * 0.8, 6.283185307179586) + phase);
+			offset[k] = p - camera[k];
+			offset[k] -= DUST_BOX * floorf(offset[k] / DUST_BOX + 0.5f);
+		}
+		const float size = DUST_RADIUS * (0.5f + next());
+		float v[3];
+		for (int k = 0; k < 3; k++)
+			v[k] = view_[k] * offset[0] + view_[3 + k] * offset[1] + view_[6 + k] * offset[2];
+		const float cw = proj_[11] * v[2];
+		if (cw < 0.5f)
+			continue;
+		// To the PSP screen, then to this render target.
+		const float sx = (proj_[0] * v[0] + proj_[8] * v[2]) / cw * vpXScale_ + vpXCenter_ - offsetX_;
+		const float sy = (proj_[5] * v[1] + proj_[9] * v[2]) / cw * vpYScale_ + vpYCenter_ - offsetY_;
+		// Never smaller than most of a PSP pixel, or they shimmer away.
+		const float radius = std::max(0.7f, size * proj_[0] * std::fabs(vpXScale_) / cw);
+		if (sx < -radius || sy < -radius || sx > vfb->width + radius || sy > vfb->height + radius)
+			continue;
+		const float x = sx / vfb->width * 2.0f - 1.0f, y = sy / vfb->height * 2.0f - 1.0f;
+		const float rx = radius / vfb->width * 2.0f, ry = radius / vfb->height * 2.0f;
+		static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+		for (const auto &c : corners) {
+			const float vertex[5] = { x + c[0] * rx, y + c[1] * ry, v[2], c[0], c[1] };
+			quads.insert(quads.end(), vertex, vertex + 5);
+		}
+	}
+	if (quads.empty())
+		return false;
+
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
+	const float regionW = std::min((float)w, vfb->width * scale);
+	const float regionH = std::min((float)h, vfb->height * scale);
+	DustUB ub{};
+	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
+	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
+	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.7f;
+	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
+
+	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_dust");
+	draw->SetViewport({ 0.0f, 0.0f, regionW, regionH, 0.0f, 1.0f });
+	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
+	draw->BindPipeline(dust_);
+	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+	draw->BindSamplerStates(0, 1, &nearest_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->DrawUP(quads.data(), (int)(quads.size() / 5));
+
+	draw->BindTexture(0, nullptr);
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	fbman->RebindFramebuffer("after remaster dust");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
 	return true;
 }

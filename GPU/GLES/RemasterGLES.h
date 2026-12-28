@@ -76,6 +76,9 @@ private:
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
 	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
+	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	void RememberViewport();
 	bool CreateObjects(Draw::DrawContext *draw);
 	void SunDirection(float out[3]) const;
 	void AddGlows(const uint8_t *verts, int vertexCount);
@@ -123,6 +126,7 @@ private:
 	float offsetX_ = 1808.0f, offsetY_ = 1912.0f;
 
 	Draw::Pipeline *caster_ = nullptr;
+	Draw::Pipeline *dust_ = nullptr;
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
