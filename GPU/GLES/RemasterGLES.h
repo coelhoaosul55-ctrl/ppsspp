@@ -83,6 +83,8 @@ private:
 	void RememberViewport();
 	// Is the level still on screen? The last one stays chosen after going back to the menus.
 	bool LevelInView() const;
+	// Are particles in order? On the ground and inside ships only.
+	bool AirAround() const;
 	// Does it snow here? Only outdoors on Hoth.
 	bool Snowing() const;
 	// What settles on characters and vehicles here: 0 nothing, 1 snow, 2 dust.
@@ -121,6 +123,7 @@ private:
 	int discVersion_ = 0;
 	int activeMap_ = -1;
 	int levelFlip_ = 0;  // The last frame in which geometry of the level file was drawn.
+	int spaceFlip_ = -1000;  // The last frame in which geometry of a space level was drawn.
 	Receiver receiver_ = Receiver::NONE;
 
 	// World position to shadow map texture coordinates and depth, column major.

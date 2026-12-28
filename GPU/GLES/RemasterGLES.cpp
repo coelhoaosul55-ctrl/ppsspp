@@ -250,6 +250,7 @@ void main() {
 // A soft round mote that fades into whatever it goes behind.
 const char *const dustFsSource = R"(
 uniform sampler2D s_depth;
+uniform sampler2D s_color;
 uniform vec4 u_zrow, u_vpz, u_color, u_range;
 in vec2 v_corner;
 in vec2 v_uv;
@@ -264,7 +265,9 @@ void main() {
   float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
   // Neither in the player's face nor popping in at the edge of the cube.
   float range = smoothstep(1.0, 3.0, -v_z) * (1.0 - smoothstep(u_range.x, u_range.y, -v_z));
-  fragColor = vec4(u_color.rgb, u_color.a * open * round * range);
+  // How visible they are depends on what is behind: z over light, w over dark.
+  float light = smoothstep(0.2, 0.65, dot(texture(s_color, v_uv).rgb, vec3(0.3, 0.6, 0.1)));
+  fragColor = vec4(u_color.rgb, mix(u_range.w, u_range.z, light) * open * round * range);
 }
 )";
 
@@ -273,7 +276,7 @@ struct DustUB {
 	float vpz[4];
 	float color[4];
 	float region[4];
-	float range[4];  // fade out start and end
+	float range[4];  // fade out start and end, opacity over light and over dark
 };
 
 const UniformBufferDesc dustUBDesc{ sizeof(DustUB), {
@@ -482,7 +485,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	if (dustVs && dustFs) {
 		BlendState *over = draw->CreateBlendState({ true, 0x7,
 			Draw::BlendFactor::SRC_ALPHA, Draw::BlendFactor::ONE_MINUS_SRC_ALPHA, Draw::BlendOp::ADD, Draw::BlendFactor::ZERO, Draw::BlendFactor::ONE, Draw::BlendOp::ADD });
-		static const SamplerDef dustSamplers[] = { { 0, "s_depth" } };
+		static const SamplerDef dustSamplers[] = { { 0, "s_depth" }, { 1, "s_color" } };
 		PipelineDesc dustDesc{ Primitive::TRIANGLE_LIST, { dustVs, dustFs }, casterLayout, noDepth, over, raster, &dustUBDesc, dustSamplers };
 		dust_ = draw->CreateGraphicsPipeline(dustDesc, "remaster_dust");
 		over->Release();
@@ -663,7 +666,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			if (!generic_ && LevelInView() && !ActiveMapIs("sp"))
 				ApplyBlur(draw, fbman);
 			// After the blur, which would smear them with what is behind. Space has no air.
-			if ((generic_ || LevelInView()) && !ActiveMapIs("sp"))
+			if (generic_ || AirAround())
 				ApplyDust(draw, fbman);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
@@ -702,6 +705,8 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		for (size_t i = 0; i < maps_.size(); i++) {
 			if (!maps_[i]->Matches(verts, stride, vertexCount))
 				continue;
+			if (endsWithNoCase(maps_[i]->name, "sp.psp"))
+				spaceFlip_ = gpuStats.totals.numFlips;
 			if ((int)i == activeMap_) {
 				receiver_ = Receiver::SCENERY;
 				// The level in play is being seen: forget stray matches with the others.
@@ -1642,17 +1647,20 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	if (quads.empty())
 		return false;
 
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
 	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
 	const float regionW = std::min((float)w, vfb->width * scale);
 	const float regionH = std::min((float)h, vfb->height * scale);
 	DustUB ub{};
 	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
 	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
-	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.6f;
+	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 1.0f;
 	ub.range[0] = 10.0f; ub.range[1] = 14.0f;
+	ub.range[2] = 0.3f; ub.range[3] = 0.55f;
 	if (snow) {
 		ub.color[0] = 0.94f; ub.color[1] = 0.96f; ub.color[2] = 1.0f; ub.color[3] = 1.0f;
 		ub.range[0] = 13.0f; ub.range[1] = 18.0f;
+		ub.range[2] = 1.0f; ub.range[3] = 1.0f;
 	}
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
 
@@ -1661,10 +1669,13 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
 	draw->BindPipeline(dust_);
 	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
 	draw->BindSamplerStates(0, 1, &nearest_);
+	draw->BindSamplerStates(1, 1, &nearest_);
 	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
 	draw->DrawUP(quads.data(), (int)(quads.size() / 5));
 
+	draw->BindTexture(1, nullptr);
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 	fbman->RebindFramebuffer("after remaster dust");
@@ -1675,6 +1686,18 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 bool RemasterGLES::LevelInView() const {
 	// Long enough to glance at the sky, short enough that nothing lingers over a menu.
 	return activeMap_ >= 0 && gpuStats.totals.numFlips - levelFlip_ <= 20;
+}
+
+bool RemasterGLES::AirAround() const {
+	if (!LevelInView())
+		return false;
+	if (ActiveMapIs("in"))
+		return true;
+	if (!ActiveMapIs("gr") || gpuStats.totals.numFlips - spaceFlip_ <= 20)
+		return false;
+	// Flying far above everything the level has, on the way to space. Up is -Y.
+	const float height = Dot(&view_[3], &view_[9]);
+	return height < -maps_[activeMap_]->lo[1] + 30.0f;
 }
 
 bool RemasterGLES::Snowing() const {
