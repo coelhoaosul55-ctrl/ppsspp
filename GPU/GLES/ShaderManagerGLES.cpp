@@ -122,7 +122,6 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	queries.push_back({ &u_NaN, "u_NaN" });
 
 	// Transform
-	queries.push_back({ &u_remRefl, "u_remRefl" });
 	queries.push_back({ &u_remShadowMat, "u_remShadowMat" });
 	queries.push_back({ &u_remSunDir, "u_remSunDir" });
 	queries.push_back({ &u_remSun, "u_remSun" });

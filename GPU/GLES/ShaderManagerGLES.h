@@ -66,7 +66,6 @@ public:
 	int u_vpOffset;
 	int u_texenv;
 	int u_view;
-	GLint u_remRefl = -1;
 	GLint u_remShadowMat = -1;
 	GLint u_remSunDir = -1;
 	GLint u_remSun = -1;

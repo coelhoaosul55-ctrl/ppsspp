@@ -339,7 +339,6 @@ constexpr int MODEL_SHADOW = 100;
 constexpr int RELIEF = 20;          // Scenery.
 constexpr int LIGHTS = 130;
 constexpr int LIGHT_RADIUS = 8;     // World units.
-constexpr int REFLECTION = 100;
 constexpr int DOF = 80;
 constexpr int DOF_DISTANCE = 65;    // World units.
 // Inside a ship there is no sun. Characters and vehicles still drop a shadow, from nearly overhead.
@@ -1088,17 +1087,6 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 }
 
 void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program) {
-	float refl[4]{};
-	// Glossy armor, on the same models that receive shadows.
-	if (g_Config.bRemaster && !generic_ && !gstate.isModeThrough() && gstate.isLightingEnabled() &&
-		(gstate.vertType & GE_VTYPE_IDX_MASK) && IsIdentityView(gstate.viewMatrix)) {
-		// World up is -Y in this game; rotate it into camera space with the main camera.
-		refl[0] = -view_[3];
-		refl[1] = -view_[4];
-		refl[2] = -view_[5];
-		refl[3] = 0.6f * REFLECTION * 0.01f;
-	}
-	render->SetUniformF(&program->u_remRefl, 4, refl);
 	ApplySkin(render, program);
 
 	float look[4]{};

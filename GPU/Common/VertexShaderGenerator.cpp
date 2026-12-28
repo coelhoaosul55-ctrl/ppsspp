@@ -375,8 +375,6 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			// TODO: Use 4x3 matrices where possible (world and view and maybe tex, not proj).
 			WRITE(p, "uniform mat4 u_world;\n");
 			WRITE(p, "uniform mat4 u_view;\n");
-			if (ShaderLanguageIsOpenGL(compat.shaderLanguage))
-				WRITE(p, "uniform highp vec4 u_remRefl;\n");  // Camera-space up, strength.
 			if (compat.shaderLanguage == GLSL_3xx) {
 				WRITE(p, "uniform highp mat4 u_remShadowMat;\n");
 				WRITE(p, "uniform highp vec4 u_remSunDir;\n");
@@ -891,20 +889,6 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 				} else {
 					WRITE(p, "  %sv_color0 = clamp(vec4(lightSum0.rgb + lightSum1, lightSum0.a), 0.0, 1.0);\n", compat.vsOutPrefix);
 				}
-			}
-			// Remaster: glossy armor reflecting a simple sky/forest/ground environment.
-			if (useHWTransform && ShaderLanguageIsOpenGL(compat.shaderLanguage)) {
-				WRITE(p, "  if (u_remRefl.w > 0.0) {\n");
-				WRITE(p, "    vec3 toEye = normalize(-worldpos);\n");
-				WRITE(p, "    float ndv = clamp(dot(worldnormal, toEye), 0.0, 1.0);\n");
-				WRITE(p, "    vec3 refl = 2.0 * ndv * worldnormal - toEye;\n");
-				WRITE(p, "    float up = dot(refl, u_remRefl.xyz);\n");
-				WRITE(p, "    vec3 env = mix(vec3(0.42, 0.45, 0.36), vec3(0.78, 0.84, 0.88), clamp(up / 0.55, 0.0, 1.0));\n");
-				WRITE(p, "    env = mix(env, vec3(0.30, 0.27, 0.14), clamp(-up / 0.4, 0.0, 1.0));\n");
-				WRITE(p, "    float fres = min((0.28 + 0.72 * pow(1.0 - ndv, 3.0)) * u_remRefl.w, 1.0);\n");
-				WRITE(p, "    float glint = pow(max(up, 0.0), 12.0) * u_remRefl.w * 0.35;\n");
-				WRITE(p, "    %sv_color0.rgb = clamp(mix(%sv_color0.rgb, env, fres) + glint, 0.0, 1.0);\n", compat.vsOutPrefix, compat.vsOutPrefix);
-				WRITE(p, "  }\n");
 			}
 			if (cpuLit) {
 				// Without lmode, the CPU summed the specular into cpulit0.

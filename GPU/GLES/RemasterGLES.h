@@ -17,7 +17,7 @@
 
 // Experimental "remaster" effects for the OpenGL ES backend: sun light and sun shadows on the scenery
 // and the models standing in it, texture relief,
-// lights from shots and explosions, glossy armor, and distance blur between the 3D scene and the HUD.
+// lights from shots and explosions, and distance blur between the 3D scene and the HUD.
 // Games without level files get sun shadows from what they draw, and the distance blur.
 #pragma once
 
