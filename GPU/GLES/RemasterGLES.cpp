@@ -68,6 +68,9 @@ constexpr float LIVE_SHADOW = 0.8f;
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
+constexpr int SNOW_COUNT = 3500;
+constexpr float SNOW_BOX = 36.0f;
+constexpr float SNOW_RADIUS = 0.05f;
 
 struct CasterUB {
 	float light[16];
@@ -242,7 +245,7 @@ void main() {
 // A soft round mote that fades into whatever it goes behind.
 const char *const dustFsSource = R"(
 uniform sampler2D s_depth;
-uniform vec4 u_zrow, u_vpz, u_color;
+uniform vec4 u_zrow, u_vpz, u_color, u_range;
 in vec2 v_corner;
 in vec2 v_uv;
 in float v_z;
@@ -255,7 +258,7 @@ void main() {
   float open = d * 65536.0 < 2.0 ? 1.0 : clamp((v_z - sceneZ) * 2.0, 0.0, 1.0);
   float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
   // Neither in the player's face nor popping in at the edge of the cube.
-  float range = smoothstep(1.0, 3.0, -v_z) * (1.0 - smoothstep(10.0, 14.0, -v_z));
+  float range = smoothstep(1.0, 3.0, -v_z) * (1.0 - smoothstep(u_range.x, u_range.y, -v_z));
   fragColor = vec4(u_color.rgb, u_color.a * open * round * range);
 }
 )";
@@ -265,6 +268,7 @@ struct DustUB {
 	float vpz[4];
 	float color[4];
 	float region[4];
+	float range[4];  // fade out start and end
 };
 
 const UniformBufferDesc dustUBDesc{ sizeof(DustUB), {
@@ -272,6 +276,7 @@ const UniformBufferDesc dustUBDesc{ sizeof(DustUB), {
 	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(DustUB, vpz) },
 	{ "u_color", -1, 2, UniformType::FLOAT4, offsetof(DustUB, color) },
 	{ "u_region", -1, 3, UniformType::FLOAT4, offsetof(DustUB, region) },
+	{ "u_range", -1, 4, UniformType::FLOAT4, offsetof(DustUB, range) },
 } };
 
 struct GroundUB {
@@ -1541,24 +1546,37 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 		camera[k] = -Dot(&view_[k * 3], &view_[9]);
 	const double time = time_now_d();
 	std::vector<float> quads;
-	quads.reserve(DUST_COUNT * 30);
+	const bool snow = Snowing();
+	if (snow && roofMap_ != maps_[activeMap_].get())
+		BuildRoofs(*maps_[activeMap_]);
+	const int count = snow ? SNOW_COUNT : DUST_COUNT;
+	const float box = snow ? SNOW_BOX : DUST_BOX;
+	quads.reserve(count * 30);
 	u32 seed = 1;
 	auto next = [&seed]() {
 		seed = seed * 1664525u + 1013904223u;
 		return (float)(seed >> 8) / 16777216.0f;
 	};
-	for (int i = 0; i < DUST_COUNT; i++) {
+	for (int i = 0; i < count; i++) {
 		float offset[3];
 		for (int k = 0; k < 3; k++) {
 			// Each drifts its own way, slowly, with a little wandering.
-			const float start = next() * DUST_BOX;
-			const float speed = (next() - 0.5f) * 0.5f;
+			const float start = next() * box;
+			float speed = (next() - 0.5f) * 0.5f;
+			// Snow falls (+Y is down in Elite Squadron) and the wind carries it along X.
+			if (snow)
+				speed = speed * 0.8f + (k == 1 ? 1.6f : (k == 0 ? 0.9f : 0.0f));
 			const float phase = next() * 6.2831853f;
-			const float p = start + (float)fmod(time * speed, (double)DUST_BOX) + 0.15f * sinf((float)fmod(time * 0.8, 6.283185307179586) + phase);
+			const float p = start + (float)fmod(time * speed, (double)box) + 0.15f * sinf((float)fmod(time * 0.8, 6.283185307179586) + phase);
 			offset[k] = p - camera[k];
-			offset[k] -= DUST_BOX * floorf(offset[k] / DUST_BOX + 0.5f);
+			offset[k] -= box * floorf(offset[k] / box + 0.5f);
 		}
-		const float size = DUST_RADIUS * (0.5f + next());
+		const float size = (snow ? SNOW_RADIUS : DUST_RADIUS) * (0.5f + next());
+		if (snow) {
+			const float position[3] = { camera[0] + offset[0], camera[1] + offset[1], camera[2] + offset[2] };
+			if (Sheltered(position))
+				continue;
+		}
 		float v[3];
 		for (int k = 0; k < 3; k++)
 			v[k] = view_[k] * offset[0] + view_[3 + k] * offset[1] + view_[6 + k] * offset[2];
@@ -1589,7 +1607,12 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	DustUB ub{};
 	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
 	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
-	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.7f;
+	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 0.85f;
+	ub.range[0] = 10.0f; ub.range[1] = 14.0f;
+	if (snow) {
+		ub.color[0] = 0.94f; ub.color[1] = 0.96f; ub.color[2] = 1.0f; ub.color[3] = 0.9f;
+		ub.range[0] = 13.0f; ub.range[1] = 18.0f;
+	}
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
 
 	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_dust");
@@ -1606,4 +1629,53 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	fbman->RebindFramebuffer("after remaster dust");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
 	return true;
+}
+
+bool RemasterGLES::Snowing() const {
+	// Level files are named after the planet, then "gr" for the ground outside.
+	return ActiveMapIs("gr") && (startsWithNoCase(maps_[activeMap_]->name, "hot") || startsWithNoCase(maps_[activeMap_]->name, "hth"));
+}
+
+void RemasterGLES::BuildRoofs(const RemasterMap &map) {
+	roofMap_ = &map;
+	roofX_ = map.lo[0];
+	roofZ_ = map.lo[2];
+	roofWidth_ = std::max(1, std::min(2048, (int)(map.hi[0] - map.lo[0]) + 1));
+	roofDepth_ = std::max(1, std::min(2048, (int)(map.hi[2] - map.lo[2]) + 1));
+	roofs_.assign((size_t)roofWidth_ * roofDepth_, -1e9f);
+	for (const RemasterMapBatch &batch : map.batches) {
+		// Leaves and fences let snow through.
+		if (batch.alphaTest)
+			continue;
+		for (size_t i = 0; i + 15 <= batch.vertices.size(); i += 15) {
+			const float *a = &batch.vertices[i], *b = a + 5, *c = a + 10;
+			const float area = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+			// Walls cover no ground.
+			if (std::fabs(area) < 0.001f)
+				continue;
+			const int x0 = std::max(0, (int)(std::min({ a[0], b[0], c[0] }) - roofX_));
+			const int x1 = std::min(roofWidth_ - 1, (int)(std::max({ a[0], b[0], c[0] }) - roofX_));
+			const int z0 = std::max(0, (int)(std::min({ a[2], b[2], c[2] }) - roofZ_));
+			const int z1 = std::min(roofDepth_ - 1, (int)(std::max({ a[2], b[2], c[2] }) - roofZ_));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const float px = roofX_ + x + 0.5f - a[0], pz = roofZ_ + z + 0.5f - a[2];
+					const float u = (px * (c[2] - a[2]) - pz * (c[0] - a[0])) / area;
+					const float v = (pz * (b[0] - a[0]) - px * (b[2] - a[2])) / area;
+					if (u < 0.0f || v < 0.0f || u + v > 1.0f)
+						continue;
+					const float height = -(a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
+					float &roof = roofs_[(size_t)z * roofWidth_ + x];
+					roof = std::max(roof, height);
+				}
+			}
+		}
+	}
+}
+
+bool RemasterGLES::Sheltered(const float *position) const {
+	const int x = (int)floorf(position[0] - roofX_), z = (int)floorf(position[2] - roofZ_);
+	if (x < 0 || z < 0 || x >= roofWidth_ || z >= roofDepth_)
+		return false;
+	return -position[1] < roofs_[(size_t)z * roofWidth_ + x] - 0.3f;
 }

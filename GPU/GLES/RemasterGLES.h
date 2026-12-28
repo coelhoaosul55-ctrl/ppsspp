@@ -79,6 +79,11 @@ private:
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
 	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	void RememberViewport();
+	// Does it snow here? Only outdoors on Hoth.
+	bool Snowing() const;
+	// Finds the highest solid surface over every spot of the level, so snow stays out from under roofs.
+	void BuildRoofs(const RemasterMap &map);
+	bool Sheltered(const float *position) const;
 	bool CreateObjects(Draw::DrawContext *draw);
 	void SunDirection(float out[3]) const;
 	void AddGlows(const uint8_t *verts, int vertexCount);
@@ -127,6 +132,10 @@ private:
 
 	Draw::Pipeline *caster_ = nullptr;
 	Draw::Pipeline *dust_ = nullptr;
+	const RemasterMap *roofMap_ = nullptr;  // The level roofs_ was built from.
+	std::vector<float> roofs_;              // Heights (the game's up is -Y), one per unit of ground.
+	int roofWidth_ = 0, roofDepth_ = 0;
+	float roofX_ = 0.0f, roofZ_ = 0.0f;
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
