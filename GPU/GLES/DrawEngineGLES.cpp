@@ -330,10 +330,6 @@ void DrawEngineGLES::Flush() {
 			DecodeIndsAndGetData(&prim, &vertexCount, &maxIndex, &useElements, false);
 		}
 		gpuStats.perFrame.numVertsDrawn += vertexCount;
-		if (wantsCaster) {
-			remaster_.AddCaster(prim, decoded_ + cpuClip.fmt.posoff, cpuClip.fmt.stride, useElements ? decIndex_ : nullptr, vertexCount);
-		}
-
 		if (useElements && vertexCount > 0) {
 			uint32_t esz = sizeof(uint16_t) * vertexCount;
 			void *dest = frameData.pushIndex->Allocate(esz, 2, &indexBuffer, &indexBufferOffset);
@@ -356,6 +352,14 @@ void DrawEngineGLES::Flush() {
 		} else if (gstate.getTextureAddress(0) == (gstate.getFrameBufRawAddress() | 0x04000000)) {
 			// This catches the case of clearing a texture. (#10957)
 			gstate_c.Dirty(DIRTY_TEXTURE_IMAGE);
+		}
+
+		// After ApplyTexture, so that cut-out casters can take the draw's texture.
+		if (wantsCaster) {
+			const bool cutOut = gstate.isAlphaTestEnabled() && gstate.isTextureMapEnabled() && !gstate_c.textureIsFramebuffer &&
+				gstate.getUVGenMode() == GE_TEXMAP_TEXTURE_COORDS && (lastVType_ & GE_VTYPE_TC_MASK);
+			remaster_.AddCaster(prim, decoded_ + cpuClip.fmt.posoff, cutOut ? decoded_ + cpuClip.fmt.uvoff : nullptr, cpuClip.fmt.stride,
+				useElements ? decIndex_ : nullptr, vertexCount, cutOut ? textureCache_->LastBoundTexture() : nullptr);
 		}
 
 		// Need to ApplyDrawState after ApplyTexture because depal can launch a render pass and that wrecks the state.

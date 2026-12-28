@@ -18,6 +18,7 @@
 // Experimental "remaster" effects for the OpenGL ES backend: sun light and sun shadows on the scenery
 // and the models standing in it, texture relief,
 // lights from shots and explosions, glossy armor, and distance blur between the 3D scene and the HUD.
+// Games without level files get sun shadows from what they draw, and the distance blur.
 #pragma once
 
 #include <memory>
@@ -29,6 +30,7 @@
 #include "GPU/GLES/RemasterMap.h"
 
 class FramebufferManagerCommon;
+struct VirtualFramebuffer;
 struct LinkedShader;
 
 class RemasterGLES {
@@ -43,7 +45,8 @@ public:
 	// Character and vehicle shadows need this draw's vertices decoded in normal memory.
 	bool WantsCaster() const;
 	// Takes the triangles of a model that is being drawn. positions points at the first vertex's position.
-	void AddCaster(GEPrimitiveType prim, const u8 *positions, int stride, const u16 *indices, int count);
+	// uvs and texture are only given for cut-out draws, and may be null.
+	void AddCaster(GEPrimitiveType prim, const u8 *positions, const u8 *uvs, int stride, const u16 *indices, int count, GLRTexture *texture);
 
 private:
 	enum class Receiver { NONE, SCENERY, MODEL };
@@ -56,7 +59,19 @@ private:
 
 	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
 	bool ActiveMapIs(const char *suffix) const;
+	// Consecutive live caster vertices that share a cut-out texture, or none.
+	struct CasterBatch {
+		size_t first;  // In vertices.
+		GLRTexture *texture;
+		float alphaRef;
+	};
+
 	void LoadMaps();
+	void OnGenericDraw(bool identityView);
+	void AddLiveCaster(GEPrimitiveType prim, const u8 *positions, const u8 *uvs, int stride, const u16 *indices, int count, GLRTexture *texture);
+	bool ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	// Sizes the screen copy to the render target, and returns the part of it in use.
+	bool PrepareCopy(Draw::DrawContext *draw, VirtualFramebuffer *vfb, int *w, int *h, float *scale);
 	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
@@ -95,7 +110,19 @@ private:
 	float shadowRange_ = 1.0f;
 	int bakedMap_ = -1;
 
+	// No level files and no Battlefront engine: shadows come from the game's own draws, in camera space.
+	bool generic_ = false;
+	bool liveCaster_ = false;  // The draw being flushed casts a shadow.
+	std::vector<CasterBatch> casterBatches_;
+	float gameSun_[3]{};       // Toward the game's brightest directional light.
+	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
+	int gameSunWeight_ = 0;    // Its brightness, among the lights seen this frame.
+	bool haveGameSun_ = false;
+	float vpXScale_ = 240.0f, vpYScale_ = -136.0f, vpXCenter_ = 2048.0f, vpYCenter_ = 2048.0f;
+	float offsetX_ = 1808.0f, offsetY_ = 1912.0f;
+
 	Draw::Pipeline *caster_ = nullptr;
+	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;

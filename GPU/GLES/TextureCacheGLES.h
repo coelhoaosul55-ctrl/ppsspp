@@ -43,6 +43,11 @@ public:
 		drawEngine_ = td;
 	}
 
+	// The texture of the draw being set up, or null.
+	GLRTexture *LastBoundTexture() const {
+		return lastBoundTexture_;
+	}
+
 	void ForgetLastTexture() override {
 		lastBoundTexture_ = nullptr;
 	}
