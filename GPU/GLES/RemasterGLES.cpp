@@ -54,9 +54,11 @@ constexpr int MODEL_SHADOW_SLOT = 6;
 constexpr float MODEL_SHADOW_AREA = 120.0f;
 constexpr int MODEL_SHADOW_SIZE = 1536;
 constexpr size_t MAX_CASTER_FLOATS = 90000 * 5;
-// Shadows from what the game draws: how far ahead of the camera they reach, in the game's units.
+// Shadows from what the game draws, in the game's units: a sharp box near the camera and a wider one beyond.
 constexpr float LIVE_AREA = 120.0f;
+constexpr float LIVE_FAR_AREA = 360.0f;
 constexpr int LIVE_SHADOW_SIZE = 2048;
+constexpr int LIVE_FAR_SIZE = 1536;
 constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
@@ -173,8 +175,9 @@ void main() {
 const char *const groundFsSource = R"(
 uniform sampler2D s_depth;
 uniform highp sampler2DShadow s_shadow;
-uniform mat4 u_light;
-uniform vec4 u_zrow, u_vpz, u_proj, u_screen, u_region, u_params, u_up;
+uniform highp sampler2DShadow s_far;
+uniform mat4 u_light, u_lightFar;
+uniform vec4 u_zrow, u_vpz, u_proj, u_screen, u_region, u_params, u_up, u_far;
 in vec2 v_uv;
 out vec4 fragColor;
 
@@ -189,6 +192,14 @@ void main() {
   if (dot(face, pos) > 0.0) face = -face;
   // Away from the surface a little, so that it does not shade itself.
   vec3 c = (u_light * vec4(pos + face * u_params.w, 1.0)).xyz;
+  // The sharp map where it reaches, and the wide one everywhere else.
+  bool near = min(c.x, c.y) > 0.01 && max(c.x, c.y) < 0.99;
+  float texel = u_params.x, bias = u_vpz.w;
+  if (!near) {
+    c = (u_lightFar * vec4(pos + face * u_far.z, 1.0)).xyz;
+    texel = u_far.x;
+    bias = u_far.y;
+  }
   float fade = 1.0 - smoothstep(u_params.y, u_params.z, -z);
   if (d * 65536.0 < 2.0 || fade <= 0.0 || c.x <= 0.0 || c.y <= 0.0 || c.x >= 1.0 || c.y >= 1.0 || c.z >= 1.0) {
     fragColor = vec4(1.0);
@@ -197,7 +208,8 @@ void main() {
   float open = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
-      open += texture(s_shadow, vec3(c.xy + vec2(x, y) * u_params.x, c.z - u_vpz.w));
+      vec3 at = vec3(c.xy + vec2(x, y) * texel, c.z - bias);
+      open += near ? texture(s_shadow, at) : texture(s_far, at);
     }
   }
   // Full strength on the ground. Upright things, leaves above all, would turn black in their own shade.
@@ -216,6 +228,8 @@ struct GroundUB {
 	float region[4];  // used part of the texture
 	float params[4];  // shadow texel, fade start, fade end, normal offset
 	float up[4];      // world up in camera space
+	float lightFar[16];
+	float far[4];     // wide map: texel, depth bias, normal offset
 };
 
 const UniformBufferDesc groundUBDesc{ sizeof(GroundUB), {
@@ -227,6 +241,8 @@ const UniformBufferDesc groundUBDesc{ sizeof(GroundUB), {
 	{ "u_region", -1, 4, UniformType::FLOAT4, offsetof(GroundUB, region) },
 	{ "u_params", -1, 5, UniformType::FLOAT4, offsetof(GroundUB, params) },
 	{ "u_up", -1, 6, UniformType::FLOAT4, offsetof(GroundUB, up) },
+	{ "u_lightFar", -1, -1, UniformType::MATRIX4X4, offsetof(GroundUB, lightFar) },
+	{ "u_far", -1, 7, UniformType::FLOAT4, offsetof(GroundUB, far) },
 } };
 
 bool IsIdentityView(const float *m) {
@@ -394,7 +410,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	// Multiplies the screen by the shader's color, and leaves alpha (stencil on the PSP) alone.
 	BlendState *multiply = draw->CreateBlendState({ true, 0x7,
 		Draw::BlendFactor::ZERO, Draw::BlendFactor::SRC_COLOR, Draw::BlendOp::ADD, Draw::BlendFactor::ZERO, Draw::BlendFactor::ONE, Draw::BlendOp::ADD });
-	static const SamplerDef groundSamplers[] = { { 0, "s_depth" }, { 1, "s_shadow" } };
+	static const SamplerDef groundSamplers[] = { { 0, "s_depth" }, { 1, "s_shadow" }, { 2, "s_far" } };
 	PipelineDesc groundDesc{ Primitive::TRIANGLE_LIST, { groundVs, groundFs }, blurLayout, noDepth, multiply, raster, &groundUBDesc, groundSamplers };
 	ground_ = draw->CreateGraphicsPipeline(groundDesc, "remaster_ground");
 	multiply->Release();
@@ -435,6 +451,7 @@ void RemasterGLES::DeviceLost() {
 	if (repeat_) { repeat_->Release(); repeat_ = nullptr; }
 	if (shadow_) { shadow_->Release(); shadow_ = nullptr; }
 	if (modelShadow_) { modelShadow_->Release(); modelShadow_ = nullptr; }
+	if (farShadow_) { farShadow_->Release(); farShadow_ = nullptr; }
 	modelShadowValid_ = false;
 	casters_.clear();
 	lights_.clear();
@@ -1248,7 +1265,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 			if (texture)
 				memcpy(out + 3, uvs + (size_t)index * stride, 8);
 			// Within reach of the box in front of the camera, and some way around it for what shades into it.
-			nearby = nearby || (std::fabs(out[0]) < LIVE_AREA && std::fabs(out[1]) < LIVE_AREA && out[2] < LIVE_AREA * 0.25f && out[2] > -LIVE_AREA * 1.25f);
+			nearby = nearby || (std::fabs(out[0]) < LIVE_FAR_AREA && std::fabs(out[1]) < LIVE_FAR_AREA && out[2] < LIVE_FAR_AREA * 0.25f && out[2] > -LIVE_FAR_AREA * 1.25f);
 		}
 		if (!nearby)
 			continue;
@@ -1285,9 +1302,11 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	}
 	if (!modelShadow_)
 		modelShadow_ = draw->CreateFramebuffer({ LIVE_SHADOW_SIZE, LIVE_SHADOW_SIZE, 1, 1, 0, true, "remaster_live" });
+	if (!farShadow_)
+		farShadow_ = draw->CreateFramebuffer({ LIVE_FAR_SIZE, LIVE_FAR_SIZE, 1, 1, 0, true, "remaster_live_far" });
 	int w, h;
 	float scale;
-	if (!modelShadow_ || !PrepareCopy(draw, vfb, &w, &h, &scale))
+	if (!modelShadow_ || !farShadow_ || !PrepareCopy(draw, vfb, &w, &h, &scale))
 		return false;
 	GLRenderManager *render = (GLRenderManager *)draw->GetNativeObject(NativeObject::RENDER_MANAGER);
 
@@ -1335,53 +1354,67 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	lightUp[1] = sun[2] * right[0] - sun[0] * right[2];
 	lightUp[2] = sun[0] * right[1] - sun[1] * right[0];
 	const float *axes[3] = { right, lightUp, sun };
-	const float center[3] = { 0.0f, 0.0f, -LIVE_AREA * 0.4f };
-	const float half[3] = { LIVE_AREA * 0.5f, LIVE_AREA * 0.5f, LIVE_AREA };
-	float lo[3], hi[3];
-	for (int k = 0; k < 3; k++) {
-		lo[k] = Dot(center, axes[k]) - half[k];
-		hi[k] = Dot(center, axes[k]) + half[k];
-	}
-	CasterUB ub{};
-	SetLightView(lo, hi, axes, ub.light);
-
-	draw->BindFramebufferAsRenderTarget(modelShadow_, { RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0, 1.0f }, "remaster_live");
-	Viewport viewport{ 0.0f, 0.0f, (float)LIVE_SHADOW_SIZE, (float)LIVE_SHADOW_SIZE, 0.0f, 1.0f };
-	draw->SetViewport(viewport);
-	draw->SetScissorRect(0, 0, LIVE_SHADOW_SIZE, LIVE_SHADOW_SIZE);
-	EraseShadowMap(draw);
-	draw->BindPipeline(caster_);
+	// Both boxes sit ahead of the camera and take the same casters.
+	const float areas[2] = { LIVE_AREA, LIVE_FAR_AREA };
+	const int sizes[2] = { LIVE_SHADOW_SIZE, LIVE_FAR_SIZE };
+	Draw::Framebuffer *const maps[2] = { modelShadow_, farShadow_ };
+	float light[2][16];
+	float depths[2];
 	const size_t total = casters.size() / 5;
-	for (size_t b = 0; b < batches.size(); b++) {
-		const size_t end = b + 1 < batches.size() ? batches[b + 1].first : total;
-		ub.alphaTest[0] = batches[b].alphaRef;
-		if (batches[b].texture) {
-			// The game's own texture, so leaves and fences shade in their shape.
-			render->BindTexture(0, batches[b].texture);
-			render->SetTextureSampler(0, GL_REPEAT, GL_REPEAT, GL_LINEAR, GL_LINEAR, 0.0f);
+	for (int m = 0; m < 2; m++) {
+		const float center[3] = { 0.0f, 0.0f, -areas[m] * 0.4f };
+		const float half[3] = { areas[m] * 0.5f, areas[m] * 0.5f, areas[m] };
+		float lo[3], hi[3];
+		for (int k = 0; k < 3; k++) {
+			lo[k] = Dot(center, axes[k]) - half[k];
+			hi[k] = Dot(center, axes[k]) + half[k];
 		}
-		draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
-		for (size_t first = batches[b].first; first < end; first += 6000)
-			draw->DrawUP(&casters[first * 5], (int)std::min(end - first, (size_t)6000));
+		CasterUB ub{};
+		SetLightView(lo, hi, axes, ub.light);
+		memcpy(light[m], ub.light, sizeof(light[m]));
+		depths[m] = hi[2] - lo[2];
+
+		draw->BindFramebufferAsRenderTarget(maps[m], { RPAction::CLEAR, RPAction::CLEAR, RPAction::CLEAR, 0, 1.0f }, "remaster_live");
+		Viewport viewport{ 0.0f, 0.0f, (float)sizes[m], (float)sizes[m], 0.0f, 1.0f };
+		draw->SetViewport(viewport);
+		draw->SetScissorRect(0, 0, sizes[m], sizes[m]);
+		EraseShadowMap(draw);
+		draw->BindPipeline(caster_);
+		for (size_t b = 0; b < batches.size(); b++) {
+			const size_t end = b + 1 < batches.size() ? batches[b + 1].first : total;
+			ub.alphaTest[0] = batches[b].alphaRef;
+			if (batches[b].texture) {
+				// The game's own texture, so leaves and fences shade in their shape.
+				render->BindTexture(0, batches[b].texture);
+				render->SetTextureSampler(0, GL_REPEAT, GL_REPEAT, GL_LINEAR, GL_LINEAR, 0.0f);
+			}
+			draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+			for (size_t first = batches[b].first; first < end; first += 6000)
+				draw->DrawUP(&casters[first * 5], (int)std::min(end - first, (size_t)6000));
+		}
 	}
 
 	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
 	const float regionW = std::min((float)w, vfb->width * scale);
 	const float regionH = std::min((float)h, vfb->height * scale);
 	GroundUB ground{};
-	memcpy(ground.light, ub.light, sizeof(ground.light));
+	memcpy(ground.light, light[0], sizeof(ground.light));
+	memcpy(ground.lightFar, light[1], sizeof(ground.lightFar));
 	ground.zrow[0] = proj_[10]; ground.zrow[1] = proj_[14]; ground.zrow[2] = proj_[11]; ground.zrow[3] = proj_[15];
 	ground.vpz[0] = zCenter_; ground.vpz[1] = zScale_; ground.vpz[2] = LIVE_SHADOW;
-	ground.vpz[3] = LIVE_AREA * 0.0015f / (hi[2] - lo[2]);
+	ground.vpz[3] = LIVE_AREA * 0.0015f / depths[0];
 	ground.proj[0] = proj_[0]; ground.proj[1] = proj_[5]; ground.proj[2] = proj_[8]; ground.proj[3] = proj_[9];
 	ground.screen[0] = w / scale / vpXScale_; ground.screen[1] = (offsetX_ - vpXCenter_) / vpXScale_;
 	ground.screen[2] = h / scale / vpYScale_; ground.screen[3] = (offsetY_ - vpYCenter_) / vpYScale_;
 	ground.region[0] = regionW / w; ground.region[1] = regionH / h;
 	ground.params[0] = 1.2f / LIVE_SHADOW_SIZE;
-	ground.params[1] = LIVE_AREA * 0.6f;
-	ground.params[2] = LIVE_AREA * 0.85f;
+	ground.params[1] = LIVE_FAR_AREA * 0.6f;
+	ground.params[2] = LIVE_FAR_AREA * 0.85f;
 	ground.params[3] = LIVE_AREA * 0.0015f;
 	memcpy(ground.up, up, sizeof(up));
+	ground.far[0] = 1.0f / LIVE_FAR_SIZE;
+	ground.far[1] = LIVE_FAR_AREA * 0.0015f / depths[1];
+	ground.far[2] = LIVE_FAR_AREA * 0.0015f;
 
 	static const float triangle[] = {
 		-1.0f, -1.0f, 0.0f, 0.0f,
@@ -1398,6 +1431,10 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	render->BindFramebufferAsTexture(shadow, 1, GL_DEPTH_BUFFER_BIT);
 	render->SetTextureSampler(1, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 0.0f);
 	render->SetTextureDepthCompare(1);
+	GLRFramebuffer *wide = (GLRFramebuffer *)draw->GetNativeObject(NativeObject::FRAMEBUFFER, farShadow_);
+	render->BindFramebufferAsTexture(wide, 2, GL_DEPTH_BUFFER_BIT);
+	render->SetTextureSampler(2, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, GL_LINEAR, GL_LINEAR, 0.0f);
+	render->SetTextureDepthCompare(2);
 	draw->UpdateDynamicUniformBuffer(&ground, sizeof(ground));
 	draw->DrawUP(triangle, 3);
 

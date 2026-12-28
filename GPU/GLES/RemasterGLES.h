@@ -95,6 +95,7 @@ private:
 	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	Draw::Framebuffer *modelShadow_ = nullptr;
+	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
 	float modelMatrix_[16]{};
 	float modelRange_ = 1.0f;
 	bool modelShadowValid_ = false;
