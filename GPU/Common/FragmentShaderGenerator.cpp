@@ -1081,6 +1081,10 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "    highp vec3 sc = v_remShadow.xyz;\n");
 			WRITE(p, "    if (u_remLook.w > 0.0 && sc.x > 0.0 && sc.y > 0.0 && sc.x < 1.0 && sc.y < 1.0 && sc.z < 1.0)\n");
 			WRITE(p, "      cover *= mix(0.25, 1.0, textureLod(u_remShadowMap, vec3(sc.xy, sc.z - u_remLook.x), 0.0));\n");
+			// What is white already takes none: it would only flatten it.
+			WRITE(p, "    float tone = dot(v.rgb, vec3(0.3, 0.6, 0.1));\n");
+			WRITE(p, "    float hue = max(v.r, max(v.g, v.b)) - min(v.r, min(v.g, v.b));\n");
+			WRITE(p, "    cover *= 1.0 - smoothstep(0.5, 0.68, tone) * (1.0 - smoothstep(0.14, 0.3, hue));\n");
 			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
 			WRITE(p, "    v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.9 + 0.2 * grain), cover * 0.85);\n");
 			WRITE(p, "  } else if (u_remSkin.x > 0.0) {\n");
@@ -1098,7 +1102,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			// Dust is kicked up from the ground, so it thins out with height.
 			WRITE(p, "      float cover = (1.0 - smoothstep(0.1, 1.5, height)) * smoothstep(0.25, 0.7, grain);\n");
 			WRITE(p, "      cover = max(cover, 0.55 * smoothstep(0.42, 0.7, grain));\n");
-			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8);\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8 * u_remSkin.y);\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
 			WRITE(p, "  vec3 unshaded = v.rgb;\n");

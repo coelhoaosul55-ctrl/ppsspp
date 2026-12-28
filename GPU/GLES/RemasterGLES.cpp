@@ -71,6 +71,7 @@ constexpr float DUST_RADIUS = 0.04f;
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
+constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 
 struct CasterUB {
@@ -713,8 +714,9 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			}
 			break;
 		}
-	} else if (gstate.isLightingEnabled() && (gstate.vertType & GE_VTYPE_IDX_MASK)) {
-		// Characters and vehicles: lit, indexed models that the game has already placed in camera space.
+	} else if (gstate.isLightingEnabled() && (gstate.vertType & (GE_VTYPE_IDX_MASK | GE_VTYPE_WEIGHT_MASK))) {
+		// Characters and vehicles: lit models that the game has already placed in camera space, indexed or
+		// skinned. The Rebels' bodies are skinned without indices.
 		receiver_ = Receiver::MODEL;
 	}
 	// The game clips the ground near the camera itself, into vertices that no file has. Once the level
@@ -831,6 +833,12 @@ bool RemasterGLES::WantsCaster() const {
 	return (receiver_ == Receiver::MODEL || liveCaster_) && g_Config.bRemaster;
 }
 
+// Which square of ground a position is over, or one of its neighbors.
+static uint64_t FootCell(float x, float z, int dx, int dz) {
+	const uint32_t cellX = (uint32_t)((int)floorf(x / 1.2f) + dx), cellZ = (uint32_t)((int)floorf(z / 1.2f) + dz);
+	return ((uint64_t)cellX << 32) | cellZ;
+}
+
 void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8 *uvs, int stride, const u16 *indices, int count, GLRTexture *texture) {
 	if (liveCaster_) {
 		AddLiveCaster(prim, positions, uvs, stride, indices, count, texture);
@@ -873,6 +881,22 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		}
 		for (int k = 0; k < 3; k++)
 			modelCenter_[k] = sum[k] * 5.0f / (float)(casters_.size() - drawStart);
+		// Remember where the wide pieces are: those belong to vehicles.
+		float extent = 0.0f;
+		for (int k = 0; k < 3; k += 2) {
+			float lo = casters_[drawStart + k], hi = lo;
+			for (size_t i = drawStart; i < casters_.size(); i += 5) {
+				lo = std::min(lo, casters_[i + k]);
+				hi = std::max(hi, casters_[i + k]);
+			}
+			extent = std::max(extent, hi - lo);
+		}
+		// Far wider than any vehicle is a draw with stray corners.
+		if (extent > VEHICLE_WIDTH && extent < 40.0f) {
+			for (size_t i = drawStart; i < casters_.size(); i += 5) {
+				wideNext_.insert(FootCell(casters_[i], casters_[i + 2], 0, 0));
+			}
+		}
 	}
 }
 
@@ -918,18 +942,14 @@ void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const floa
 	out[15] = 1.0f;
 }
 
-// Which square of ground a position is over, or one of its neighbors.
-static uint64_t FootCell(float x, float z, int dx, int dz) {
-	const uint32_t cellX = (uint32_t)((int)floorf(x / 1.2f) + dx), cellZ = (uint32_t)((int)floorf(z / 1.2f) + dz);
-	return ((uint64_t)cellX << 32) | cellZ;
-}
-
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
 	std::vector<float> casters;
 	casters.swap(casters_);
 	feet_.clear();
+	wide_.swap(wideNext_);
+	wideNext_.clear();
 	if (SkinKind() != 0) {
 		for (size_t i = 0; i + 5 <= casters.size(); i += 5) {
 			// Up is -Y.
@@ -1741,6 +1761,14 @@ void RemasterGLES::ApplySkin(GLRenderManager *render, LinkedShader *program) {
 		}
 		// Unknown on the first frame: count it as high up.
 		up[3] = ground < 1e8f ? -Dot(up, &view_[9]) - ground : 1e3f;
+		// How heavily it settles. Vehicles are large and take much less.
+		skin[1] = 1.0f;
+		for (int dx = -1; dx <= 1 && skin[0] > 1.5f; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				if (wide_.count(FootCell(modelCenter_[0], modelCenter_[2], dx, dz)))
+					skin[1] = 0.35f;
+			}
+		}
 	}
 	render->SetUniformF(&program->u_remSkin, 4, skin);
 	render->SetUniformF(&program->u_remSkinUp, 4, up);

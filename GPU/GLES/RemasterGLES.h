@@ -22,6 +22,7 @@
 #pragma once
 
 #include <unordered_map>
+#include <unordered_set>
 #include <memory>
 #include <vector>
 
@@ -107,6 +108,7 @@ private:
 
 	std::vector<Glow> glows_;   // Collected during this frame.
 	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
+	std::unordered_set<uint64_t> wide_, wideNext_;  // Ground cells under vehicles: last frame, this one.
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
