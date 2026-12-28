@@ -1706,10 +1706,16 @@ int RemasterGLES::SkinKind() const {
 void RemasterGLES::ApplySkin(GLRenderManager *render, LinkedShader *program) {
 	float skin[4]{};
 	float up[4]{};
-	// Only the models: characters and vehicles.
+	// Characters and vehicles get what the planet has. Buildings only take snow, and grass none.
+	const bool grass = gstate.isAlphaTestEnabled() && !gstate.isAlphaBlendEnabled();
 	if (g_Config.bRemaster && receiver_ == Receiver::MODEL)
 		skin[0] = (float)SkinKind();
-	if (skin[0] > 0.0f) {
+	else if (g_Config.bRemaster && receiver_ == Receiver::SCENERY && !grass && SkinKind() == 1)
+		skin[0] = 3.0f;
+	if (skin[0] > 2.5f) {
+		for (int k = 0; k < 3; k++)
+			up[k] = -view_[3 + k];
+	} else if (skin[0] > 0.0f) {
 		// World up is -Y; rotate it into camera space with the main camera.
 		for (int k = 0; k < 3; k++)
 			up[k] = -view_[3 + k];

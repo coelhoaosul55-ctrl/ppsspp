@@ -389,6 +389,7 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 				WRITE(p, "uniform highp vec4 u_remLook;\n");
 				WRITE(p, "uniform highp vec4 u_remDyn;\n");
 				WRITE(p, "uniform highp vec4 u_remSkinUp;\n");  // Camera-space up, height offset.
+				WRITE(p, "uniform highp vec4 u_remSkin;\n");  // 1 snow, 2 dust, 3 snowy scenery
 			}
 			*uniformMask |= DIRTY_WORLDMATRIX | DIRTY_VIEWMATRIX;
 			if (doTextureTransform) {
@@ -575,6 +576,8 @@ bool GenerateVertexShader(const VShaderID &id, char *buffer, const ShaderLanguag
 			WRITE(p, "  v_remShadow = vec4((u_remShadowMat * vec4(worldpos, 1.0)).xyz, dot(worldnormal, u_remSunDir.xyz));\n");
 			// Snow and dust stick to the model: its own coordinates, at world size, and how much it faces up.
 			WRITE(p, "  v_remSkin = vec4(position * length(mul(vec4(1.0, 0.0, 0.0, 0.0), u_world).xyz), dot(worldnormal, u_remSkinUp.xyz));\n");
+			// Scenery keeps its place in the world, so snow stays where it lies.
+			WRITE(p, "  if (u_remSkin.x > 2.5) v_remSkin = vec4(worldpos, 0.0);\n");
 		}
 		if (enableLighting || doShadeMapping) {
 			// The viewer is at infinity along view space +z: in world space, the view matrix's third column.

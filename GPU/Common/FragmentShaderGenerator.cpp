@@ -1067,17 +1067,33 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      glow += u_remLightCol[i].rgb * fall * fall * (0.3 + 0.7 * max(dot(bumped, to / d), 0.0));\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
-			WRITE(p, "  if (u_remSkin.x > 0.0) {\n");
+			WRITE(p, "  if (u_remSkin.x > 2.5) {\n");
+			// Snow on buildings and the ground: how much varies from place to place.
+			WRITE(p, "    highp vec3 face = normalize(cross(dFdx(v_remView), dFdy(v_remView)));\n");
+			WRITE(p, "    if (dot(face, v_remView) > 0.0) face = -face;\n");
+			WRITE(p, "    float upness = dot(face, u_remSkinUp.xyz);\n");
+			WRITE(p, "    float amount = smoothstep(0.25, 0.75, remNoise(v_remSkin.xyz * 0.11));\n");
+			WRITE(p, "    float grain = remNoise(v_remSkin.xyz * 1.3) * 0.65 + remNoise(v_remSkin.xyz * 6.0) * 0.35;\n");
+			WRITE(p, "    float cover = smoothstep(0.45, 0.85, upness) * smoothstep(0.3, 0.7, grain + (amount - 0.5) * 0.8);\n");
+			// A dusting blown against walls here and there.
+			WRITE(p, "    cover = max(cover, 0.45 * amount * smoothstep(0.55, 0.8, grain) * smoothstep(-0.3, 0.1, upness));\n");
+			// Little gets to where the sun does not: under roofs, inside hangars.
+			WRITE(p, "    highp vec3 sc = v_remShadow.xyz;\n");
+			WRITE(p, "    if (u_remLook.w > 0.0 && sc.x > 0.0 && sc.y > 0.0 && sc.x < 1.0 && sc.y < 1.0 && sc.z < 1.0)\n");
+			WRITE(p, "      cover *= mix(0.25, 1.0, textureLod(u_remShadowMap, vec3(sc.xy, sc.z - u_remLook.x), 0.0));\n");
+			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
+			WRITE(p, "    v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.9 + 0.2 * grain), cover * 0.85);\n");
+			WRITE(p, "  } else if (u_remSkin.x > 0.0) {\n");
 			WRITE(p, "    float grain = remNoise(v_remSkin.xyz * 5.0) * 0.65 + remNoise(v_remSkin.xyz * 17.0) * 0.35;\n");
 			WRITE(p, "    highp float height = dot(v_remView, u_remSkinUp.xyz) + u_remSkinUp.w;\n");
 			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
 			WRITE(p, "    if (u_remSkin.x < 1.5) {\n");
 			// Snow settles on what faces up, and clings to the boots.
-			WRITE(p, "      float cover = smoothstep(0.1, 0.55, v_remSkin.w + (grain - 0.5) * 1.3);\n");
-			WRITE(p, "      cover = max(cover, (1.0 - smoothstep(0.1, 0.6, height)) * smoothstep(0.3, 0.6, grain));\n");
+			WRITE(p, "      float cover = 0.7 * smoothstep(0.35, 0.8, v_remSkin.w + (grain - 0.5) * 0.9);\n");
+			WRITE(p, "      cover = max(cover, 0.6 * (1.0 - smoothstep(0.05, 0.35, height)) * smoothstep(-0.5, 0.0, height) * smoothstep(0.35, 0.7, grain));\n");
 			// A light frosting everywhere, so it shows on white armor too.
-			WRITE(p, "      cover = max(cover, 0.6 * smoothstep(0.58, 0.72, grain));\n");
-			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.85 + 0.3 * grain), cover * 0.95);\n");
+			WRITE(p, "      cover = max(cover, 0.25 * smoothstep(0.62, 0.8, grain));\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.85 + 0.3 * grain), cover * 0.85);\n");
 			WRITE(p, "    } else {\n");
 			// Dust is kicked up from the ground, so it thins out with height.
 			WRITE(p, "      float cover = (1.0 - smoothstep(0.1, 1.5, height)) * smoothstep(0.25, 0.7, grain);\n");
