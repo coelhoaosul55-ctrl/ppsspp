@@ -71,6 +71,7 @@ constexpr float DUST_RADIUS = 0.04f;
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
+constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 
 struct CasterUB {
 	float light[16];
@@ -213,16 +214,19 @@ void main() {
     fragColor = vec4(1.0);
     return;
   }
+  // Less detail with distance: nine samples up close, then four, then one.
+  int side = -z < 40.0 ? 3 : (-z < 100.0 ? 2 : 1);
+  float spread = side == 2 ? 1.5 : 1.0;
   float open = 0.0;
-  for (int x = -1; x <= 1; x++) {
-    for (int y = -1; y <= 1; y++) {
-      vec3 at = vec3(c.xy + vec2(x, y) * texel, c.z - bias);
+  for (int x = 0; x < side; x++) {
+    for (int y = 0; y < side; y++) {
+      vec3 at = vec3(c.xy + (vec2(x, y) - float(side - 1) * 0.5) * spread * texel, c.z - bias);
       open += near ? texture(s_shadow, at) : texture(s_far, at);
     }
   }
   // Full strength on the ground. Upright things, leaves above all, would turn black in their own shade.
   float flatness = smoothstep(0.4, 0.8, abs(dot(face, u_up.xyz)));
-  float shade = (1.0 - open / 9.0) * u_vpz.z * fade * mix(0.35, 1.0, flatness);
+  float shade = (1.0 - open / float(side * side)) * u_vpz.z * fade * mix(0.35, 1.0, flatness);
   fragColor = vec4(mix(vec3(1.0), vec3(0.45, 0.48, 0.6), shade), 1.0);
 }
 )";
@@ -655,10 +659,10 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 				ApplyLiveShadows(draw, fbman);
 			// In space everything is far away, and the blur would swallow the stars.
 			// Its distances mean nothing in a game with units of its own.
-			if (!generic_ && !ActiveMapIs("sp"))
+			if (!generic_ && LevelInView() && !ActiveMapIs("sp"))
 				ApplyBlur(draw, fbman);
 			// After the blur, which would smear them with what is behind. Space has no air.
-			if (!ActiveMapIs("sp"))
+			if ((generic_ || LevelInView()) && !ActiveMapIs("sp"))
 				ApplyDust(draw, fbman);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
@@ -701,9 +705,11 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 				receiver_ = Receiver::SCENERY;
 				// The level in play is being seen: forget stray matches with the others.
 				std::fill(matches_.begin(), matches_.end(), 0);
+				levelFlip_ = gpuStats.totals.numFlips;
 			} else if (++matches_[i] >= MIN_MAP_MATCHES) {
 				activeMap_ = (int)i;
 				receiver_ = Receiver::SCENERY;
+				levelFlip_ = gpuStats.totals.numFlips;
 			}
 			break;
 		}
@@ -1580,7 +1586,7 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 			float speed = (next() - 0.5f) * 0.5f;
 			// Snow falls (+Y is down in Elite Squadron) and the wind carries it along X.
 			if (snow)
-				speed = speed * 0.8f + (k == 1 ? 1.6f : (k == 0 ? 0.9f : 0.0f));
+				speed = SNOW_PACE * (speed * 0.8f + (k == 1 ? 1.6f : (k == 0 ? 0.9f : 0.0f)));
 			const float phase = next() * 6.2831853f;
 			const float p = start + (float)fmod(time * speed, (double)box) + 0.15f * sinf((float)fmod(time * 0.8, 6.283185307179586) + phase);
 			offset[k] = p - camera[k];
@@ -1646,9 +1652,14 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	return true;
 }
 
+bool RemasterGLES::LevelInView() const {
+	// Long enough to glance at the sky, short enough that nothing lingers over a menu.
+	return activeMap_ >= 0 && gpuStats.totals.numFlips - levelFlip_ <= 20;
+}
+
 bool RemasterGLES::Snowing() const {
 	// Level files are named after the planet, then "gr" for the ground outside.
-	return ActiveMapIs("gr") && (startsWithNoCase(maps_[activeMap_]->name, "hot") || startsWithNoCase(maps_[activeMap_]->name, "hth"));
+	return LevelInView() && ActiveMapIs("gr") && (startsWithNoCase(maps_[activeMap_]->name, "hot") || startsWithNoCase(maps_[activeMap_]->name, "hth"));
 }
 
 void RemasterGLES::BuildRoofs(const RemasterMap &map) {
@@ -1696,7 +1707,7 @@ bool RemasterGLES::Sheltered(const float *position) const {
 }
 
 int RemasterGLES::SkinKind() const {
-	if (!ActiveMapIs("gr"))
+	if (!LevelInView() || !ActiveMapIs("gr"))
 		return 0;
 	if (Snowing())
 		return 1;

@@ -80,6 +80,8 @@ private:
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
 	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	void RememberViewport();
+	// Is the level still on screen? The last one stays chosen after going back to the menus.
+	bool LevelInView() const;
 	// Does it snow here? Only outdoors on Hoth.
 	bool Snowing() const;
 	// What settles on characters and vehicles here: 0 nothing, 1 snow, 2 dust.
@@ -116,6 +118,7 @@ private:
 	std::vector<int> matches_;
 	int discVersion_ = 0;
 	int activeMap_ = -1;
+	int levelFlip_ = 0;  // The last frame in which geometry of the level file was drawn.
 	Receiver receiver_ = Receiver::NONE;
 
 	// World position to shadow map texture coordinates and depth, column major.
