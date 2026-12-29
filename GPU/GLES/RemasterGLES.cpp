@@ -51,6 +51,7 @@ constexpr int MIN_MAP_MATCHES = 12;
 // Texture unit for the shadow map, which the emulated GPU does not use.
 constexpr int SHADOW_SLOT = 7;
 constexpr int MODEL_SHADOW_SLOT = 6;
+constexpr int NOISE_SLOT = 5;
 // The model shadow map covers a square this wide (world units) in front of the camera.
 constexpr float MODEL_SHADOW_AREA = 120.0f;
 constexpr int MODEL_SHADOW_SIZE = 1536;
@@ -530,6 +531,7 @@ void RemasterGLES::DeviceLost() {
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
+	if (noise_) { noise_->Release(); noise_ = nullptr; }
 	if (dust_) { dust_->Release(); dust_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
@@ -1273,7 +1275,7 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 }
 
 void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program) {
-	ApplySkin(render, program);
+	ApplySkin(draw, render, program);
 
 	float look[4]{};
 	float extra[4]{};
@@ -1912,7 +1914,33 @@ int RemasterGLES::SkinKind() const {
 	return startsWithNoCase(maps_[activeMap_]->name, "ttn") ? 2 : 0;
 }
 
-void RemasterGLES::ApplySkin(GLRenderManager *render, LinkedShader *program) {
+// Random values on a 256 by 256 lattice. Green repeats red shifted by (37, 17), the step between layers.
+void RemasterGLES::CreateNoise(Draw::DrawContext *draw) {
+	std::vector<uint8_t> data(256 * 256 * 4, 255);
+	uint32_t seed = 0x9e3779b9;
+	for (size_t i = 0; i < 256 * 256; i++) {
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+		data[i * 4] = (uint8_t)(seed >> 24);
+	}
+	for (int y = 0; y < 256; y++) {
+		for (int x = 0; x < 256; x++)
+			data[(y * 256 + x) * 4 + 1] = data[(((y + 17) & 255) * 256 + ((x + 37) & 255)) * 4];
+	}
+	Draw::TextureDesc desc{};
+	desc.type = Draw::TextureType::LINEAR2D;
+	desc.format = Draw::DataFormat::R8G8B8A8_UNORM;
+	desc.width = 256;
+	desc.height = 256;
+	desc.depth = 1;
+	desc.mipLevels = 1;
+	desc.tag = "remaster_noise";
+	desc.initData.push_back(data.data());
+	noise_ = draw->CreateTexture(desc);
+}
+
+void RemasterGLES::ApplySkin(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program) {
 	float skin[4]{};
 	float up[4]{};
 	// Characters and vehicles get what the planet has. Buildings only take snow, and grass none.
@@ -1946,6 +1974,21 @@ void RemasterGLES::ApplySkin(GLRenderManager *render, LinkedShader *program) {
 				if (wide_.count(FootCell(modelCenter_[0], modelCenter_[2], dx, dz)))
 					skin[1] = 0.35f;
 			}
+		}
+		// Indoors it hardly reaches.
+		if (activeMap_ >= 0) {
+			if (roofMap_ != maps_[activeMap_].get())
+				BuildRoofs(*maps_[activeMap_]);
+			if (Sheltered(modelCenter_))
+				skin[1] *= 0.15f;
+		}
+	}
+	if (skin[0] > 0.0f) {
+		if (!noise_)
+			CreateNoise(draw);
+		if (noise_) {
+			render->BindTexture(NOISE_SLOT, (GLRTexture *)draw->GetNativeObject(Draw::NativeObject::TEXTURE_VIEW, noise_));
+			render->SetTextureSampler(NOISE_SLOT, GL_REPEAT, GL_REPEAT, GL_LINEAR, GL_LINEAR, 0.0f);
 		}
 	}
 	render->SetUniformF(&program->u_remSkin, 4, skin);

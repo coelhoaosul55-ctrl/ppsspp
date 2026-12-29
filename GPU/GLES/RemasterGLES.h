@@ -89,7 +89,8 @@ private:
 	bool Snowing() const;
 	// What settles on characters and vehicles here: 0 nothing, 1 snow, 2 dust.
 	int SkinKind() const;
-	void ApplySkin(GLRenderManager *render, LinkedShader *program);
+	void CreateNoise(Draw::DrawContext *draw);
+	void ApplySkin(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program);
 	// Finds the highest solid surface over every spot of the level, so snow stays out from under roofs.
 	void BuildRoofs(const RemasterMap &map);
 	bool Sheltered(const float *position) const;
@@ -167,6 +168,7 @@ private:
 	float modelCenter_[3]{};                // World position of the model being drawn.
 	int roofWidth_ = 0, roofDepth_ = 0;
 	float roofX_ = 0.0f, roofZ_ = 0.0f;
+	Draw::Texture *noise_ = nullptr;  // Lattice values for the snow and sand patterns.
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;

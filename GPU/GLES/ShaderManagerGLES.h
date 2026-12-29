@@ -75,6 +75,7 @@ public:
 	GLint u_remExtra = -1;
 	GLint u_remSkin = -1;
 	GLint u_remSkinUp = -1;
+	GLint u_remNoise = -1;
 	GLint u_remDynMap = -1;
 	GLint u_remDynMat = -1;
 	GLint u_remDyn = -1;

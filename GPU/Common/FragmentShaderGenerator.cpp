@@ -471,12 +471,14 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "uniform highp vec4 u_remSkin;\n");  // 1 snow, 2 dust
 			WRITE(p, "uniform highp vec4 u_remSkinUp;\n");
 			WRITE(p, "%s highp vec4 v_remSkin;\n", compat.varying_fs);
-			WRITE(p, "highp float remHash(highp vec3 p) { p = fract(p * 0.3183099 + 0.1) * 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }\n");
+			// Value noise from a texture: red holds one layer of the lattice and green the next.
+			WRITE(p, "uniform sampler2D u_remNoise;\n");
 			WRITE(p, "highp float remNoise(highp vec3 x) {\n");
 			WRITE(p, "  highp vec3 i = floor(x), f = fract(x);\n");
 			WRITE(p, "  f = f * f * (3.0 - 2.0 * f);\n");
-			WRITE(p, "  return mix(mix(mix(remHash(i), remHash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(remHash(i + vec3(0.0, 1.0, 0.0)), remHash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),\n");
-			WRITE(p, "             mix(mix(remHash(i + vec3(0.0, 0.0, 1.0)), remHash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(remHash(i + vec3(0.0, 1.0, 1.0)), remHash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);\n");
+			WRITE(p, "  highp vec2 at = i.xy + vec2(37.0, 17.0) * i.z + f.xy + 0.5;\n");
+			WRITE(p, "  vec2 layers = textureLod(u_remNoise, at / 256.0, 0.0).rg;\n");
+			WRITE(p, "  return mix(layers.x, layers.y, f.z);\n");
 			WRITE(p, "}\n");
 		}
 
@@ -1071,38 +1073,47 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			// Snow on buildings and the ground: how much varies from place to place.
 			WRITE(p, "    highp vec3 face = normalize(cross(dFdx(v_remView), dFdy(v_remView)));\n");
 			WRITE(p, "    if (dot(face, v_remView) > 0.0) face = -face;\n");
-			WRITE(p, "    float upness = dot(face, u_remSkinUp.xyz);\n");
-			WRITE(p, "    float amount = smoothstep(0.25, 0.75, remNoise(v_remSkin.xyz * 0.11));\n");
-			WRITE(p, "    float grain = remNoise(v_remSkin.xyz * 1.3) * 0.65 + remNoise(v_remSkin.xyz * 6.0) * 0.35;\n");
-			WRITE(p, "    float cover = smoothstep(0.45, 0.85, upness) * smoothstep(0.3, 0.7, grain + (amount - 0.5) * 0.8);\n");
-			// A dusting blown against walls here and there.
-			WRITE(p, "    cover = max(cover, 0.45 * amount * smoothstep(0.55, 0.8, grain) * smoothstep(-0.3, 0.1, upness));\n");
-			// Little gets to where the sun does not: under roofs, inside hangars.
-			WRITE(p, "    highp vec3 sc = v_remShadow.xyz;\n");
-			WRITE(p, "    if (u_remLook.w > 0.0 && sc.x > 0.0 && sc.y > 0.0 && sc.x < 1.0 && sc.y < 1.0 && sc.z < 1.0)\n");
-			WRITE(p, "      cover *= mix(0.25, 1.0, textureLod(u_remShadowMap, vec3(sc.xy, sc.z - u_remLook.x), 0.0));\n");
-			// What is white already takes none: it would only flatten it.
+			// What is white already takes none, and far away it cannot be made out: skip the work there.
 			WRITE(p, "    float tone = dot(v.rgb, vec3(0.3, 0.6, 0.1));\n");
 			WRITE(p, "    float hue = max(v.r, max(v.g, v.b)) - min(v.r, min(v.g, v.b));\n");
-			WRITE(p, "    cover *= 1.0 - smoothstep(0.5, 0.68, tone) * (1.0 - smoothstep(0.14, 0.3, hue));\n");
-			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
-			WRITE(p, "    v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.9 + 0.2 * grain), cover * 0.85);\n");
-			WRITE(p, "  } else if (u_remSkin.x > 0.0) {\n");
-			WRITE(p, "    float grain = remNoise(v_remSkin.xyz * 5.0) * 0.65 + remNoise(v_remSkin.xyz * 17.0) * 0.35;\n");
+			WRITE(p, "    float away = 1.0 / gl_FragCoord.w;\n");
+			WRITE(p, "    float take = (1.0 - smoothstep(0.5, 0.68, tone) * (1.0 - smoothstep(0.14, 0.3, hue))) * (1.0 - smoothstep(110.0, 170.0, away));\n");
+			WRITE(p, "    if (take > 0.02) {\n");
+			WRITE(p, "      float upness = dot(face, u_remSkinUp.xyz);\n");
+			WRITE(p, "      float amount = smoothstep(0.25, 0.75, remNoise(v_remSkin.xyz * 0.11));\n");
+			WRITE(p, "      float fine = away < 50.0 ? mix(remNoise(v_remSkin.xyz * 6.0), 0.5, smoothstep(30.0, 50.0, away)) : 0.5;\n");
+			WRITE(p, "      float grain = remNoise(v_remSkin.xyz * 1.3) * 0.65 + fine * 0.35;\n");
+			WRITE(p, "      float cover = smoothstep(0.45, 0.85, upness) * smoothstep(0.3, 0.7, grain + (amount - 0.5) * 0.8);\n");
+			// A dusting blown against walls here and there.
+			WRITE(p, "      cover = max(cover, 0.45 * amount * smoothstep(0.55, 0.8, grain) * smoothstep(-0.3, 0.1, upness));\n");
+			// Little gets to where the sun does not: under roofs, inside hangars.
+			WRITE(p, "      highp vec3 sc = v_remShadow.xyz;\n");
+			WRITE(p, "      if (u_remLook.w > 0.0 && sc.x > 0.0 && sc.y > 0.0 && sc.x < 1.0 && sc.y < 1.0 && sc.z < 1.0)\n");
+			WRITE(p, "        cover *= mix(0.25, 1.0, textureLod(u_remShadowMap, vec3(sc.xy, sc.z - u_remLook.x), 0.0));\n");
+			WRITE(p, "      float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.9 + 0.2 * grain), cover * take * 0.85);\n");
+			WRITE(p, "    }\n");
+			WRITE(p, "  } else if (u_remSkin.x > 0.0 && gl_FragCoord.w > 1.0 / 70.0) {\n");
+			// The pattern is laid out over the texture, so it stays on the body as it moves.
+			const char *skinAt = doTexture ? "vec3(v_texcoord.xy, 0.0)" : "(v_remSkin.xyz * 0.55)";
+			WRITE(p, "    highp vec3 at = %s;\n", skinAt);
+			WRITE(p, "    float grain = remNoise(at * 9.0) * 0.65 + remNoise(at * 30.0 + vec3(0.0, 0.0, 3.0)) * 0.35;\n");
 			WRITE(p, "    highp float height = dot(v_remView, u_remSkinUp.xyz) + u_remSkinUp.w;\n");
-			WRITE(p, "    float light = clamp(0.7 + 0.5 * dot(v.rgb, vec3(0.33)), 0.7, 1.0);\n");
+			// As much light as falls on the model itself: dim in the dark, bright in the sun.
+			WRITE(p, "    float light = clamp(dot(%s.rgb, vec3(0.3, 0.6, 0.1)) * 1.6, 0.05, 1.0);\n", color0Name);
+			WRITE(p, "    float thin = u_remSkin.y * smoothstep(1.0 / 70.0, 1.0 / 45.0, gl_FragCoord.w);\n");
 			WRITE(p, "    if (u_remSkin.x < 1.5) {\n");
 			// Snow settles on what faces up, and clings to the boots.
 			WRITE(p, "      float cover = 0.7 * smoothstep(0.35, 0.8, v_remSkin.w + (grain - 0.5) * 0.9);\n");
 			WRITE(p, "      cover = max(cover, 0.6 * (1.0 - smoothstep(0.05, 0.35, height)) * smoothstep(-0.5, 0.0, height) * smoothstep(0.35, 0.7, grain));\n");
 			// A light frosting everywhere, so it shows on white armor too.
 			WRITE(p, "      cover = max(cover, 0.25 * smoothstep(0.62, 0.8, grain));\n");
-			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.85 + 0.3 * grain), cover * 0.85);\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.88, 0.93, 1.0) * light * (0.85 + 0.3 * grain), cover * 0.85 * thin);\n");
 			WRITE(p, "    } else {\n");
 			// Dust is kicked up from the ground, so it thins out with height.
 			WRITE(p, "      float cover = (1.0 - smoothstep(0.1, 1.5, height)) * smoothstep(0.25, 0.7, grain);\n");
 			WRITE(p, "      cover = max(cover, 0.55 * smoothstep(0.42, 0.7, grain));\n");
-			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8 * u_remSkin.y);\n");
+			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8 * thin);\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
 			WRITE(p, "  vec3 unshaded = v.rgb;\n");

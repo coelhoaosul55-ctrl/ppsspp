@@ -133,6 +133,7 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	queries.push_back({ &u_remDynMat, "u_remDynMat" });
 	queries.push_back({ &u_remDyn, "u_remDyn" });
 	queries.push_back({ &u_remSkin, "u_remSkin" });
+	queries.push_back({ &u_remNoise, "u_remNoise" });
 	queries.push_back({ &u_remSkinUp, "u_remSkinUp" });
 	queries.push_back({ &u_remLightPos, "u_remLightPos" });
 	queries.push_back({ &u_remLightCol, "u_remLightCol" });
@@ -185,6 +186,7 @@ LinkedShader::LinkedShader(GLRenderManager *render, VShaderID VSID, Shader *vs, 
 	initialize.push_back({ &u_pal,          0, TEX_SLOT_CLUT }); // CLUT
 	initialize.push_back({ &u_remShadowMap, 0, 7 });
 	initialize.push_back({ &u_remDynMap,    0, 6 });
+	initialize.push_back({ &u_remNoise,     0, 5 });
 
 	GLRProgramFlags flags{};
 	flags.supportDualSource = gstate_c.Use(GPU_USE_DUALSOURCE_BLEND);
