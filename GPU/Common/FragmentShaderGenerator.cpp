@@ -1153,6 +1153,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "        }\n");
 			WRITE(p, "        open /= float(taps * taps);\n");
 			WRITE(p, "        shade = max(shade, (1.0 - open) * u_remDyn.x);\n");
+			WRITE(p, "        shade = max(shade, min(shade + (1.0 - open) * u_remDyn.w, 1.0));\n");
 			WRITE(p, "        lit = min(lit, open);\n");
 			WRITE(p, "      }\n");
 			WRITE(p, "    }\n");

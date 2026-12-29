@@ -57,6 +57,8 @@ private:
 		float pos[3];
 		float color[3];
 		float weight;
+		int missed;  // Frames since its effect was last there.
+		int seen;    // Frames it has been there.
 	};
 
 	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
@@ -110,6 +112,11 @@ private:
 	float zScale_ = -32767.0f;
 
 	std::vector<Glow> glows_;   // Collected during this frame.
+	// Where model shadows come from: the sun, or a lamp when indoors.
+	float modelSun_[3]{};
+	double modelSunTime_ = 0.0;
+	bool indoors_ = false;
+	void AimModelShadows(float right[3], float up[3], float sun[3]);
 	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
 	std::unordered_set<uint64_t> wide_, wideNext_;  // Ground cells under vehicles: last frame, this one.
 	// One model draw, followed from frame to frame so that its shadow can fade in and out.

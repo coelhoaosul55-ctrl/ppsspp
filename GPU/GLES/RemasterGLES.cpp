@@ -819,14 +819,20 @@ void RemasterGLES::SelectLights() {
 		if (match != merged.end()) {
 			for (int k = 0; k < 3; k++) {
 				light.pos[k] += (match->pos[k] - light.pos[k]) * 0.3f;
-				light.color[k] += (match->color[k] - light.color[k]) * 0.15f;
+				// Slowly up, to not blink, and faster down, so that nothing lingers.
+				light.color[k] += (match->color[k] - light.color[k]) * (match->color[k] > light.color[k] ? 0.15f : 0.35f);
 			}
 			light.weight += (match->weight - light.weight) * 0.15f;
+			light.missed = 0;
+			light.seen++;
 			merged.erase(match);
 		} else {
-			// Gone, or off screen: fade out.
+			// Gone, or off screen: hold on for a couple of frames, as particles skip some, then fade out fast.
+			light.missed++;
+			// Whatever is above full brightness would only delay it.
+			const float peak = std::max(1.0f, std::max(light.color[0], std::max(light.color[1], light.color[2])));
 			for (int k = 0; k < 3; k++)
-				light.color[k] *= 0.85f;
+				light.color[k] *= light.missed > 2 ? 0.6f / peak : 0.9f;
 			light.weight *= 0.7f;
 		}
 		if (std::max(light.color[0], std::max(light.color[1], light.color[2])) > 0.03f)
@@ -1094,6 +1100,81 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	pieces_.clear();
 }
 
+// Outdoors models cast away from the sun. Indoors there is none: the lamp that lights the place most
+// takes its part, or a slant of its own where there is no lamp.
+void RemasterGLES::AimModelShadows(float right[3], float up[3], float sun[3]) {
+	SunAxes(right, up, sun);
+	// The player is a little ahead of the camera.
+	float focus[3];
+	for (int i = 0; i < 3; i++)
+		focus[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * 7.0f;
+	indoors_ = ActiveMapIs("in");
+	if (!indoors_ && LevelInView() && ActiveMapIs("gr")) {
+		if (roofMap_ != maps_[activeMap_].get())
+			BuildRoofs(*maps_[activeMap_]);
+		// The player, the camera and halfway between: any one of them alone may be in a doorway or look out of a window.
+		int covered = 0;
+		for (int step = 0; step < 3; step++) {
+			float point[3];
+			for (int i = 0; i < 3; i++)
+				point[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * 3.5f * step;
+			covered += Sheltered(point) ? 1 : 0;
+		}
+		indoors_ = covered >= 2;
+	}
+
+	float target[3] = { sun[0], sun[1], sun[2] };
+	if (indoors_) {
+		const Glow *lamp = nullptr;
+		float best = 0.0f;
+		for (const Glow &light : lights_) {
+			// Only what has been there a while: shots and blasts would swing the shadows around.
+			const float apart[3] = { light.pos[0] - focus[0], light.pos[1] - focus[1], light.pos[2] - focus[2] };
+			const float distance = sqrtf(Dot(apart, apart));
+			if (light.seen < 30 || distance > 30.0f)
+				continue;
+			const float score = light.weight / (4.0f + distance);
+			if (score > best) {
+				best = score;
+				lamp = &light;
+			}
+		}
+		// Across the floor towards the light; up is -Y.
+		float x = lamp ? lamp->pos[0] - focus[0] : sun[0], z = lamp ? lamp->pos[2] - focus[2] : sun[2];
+		const float flat = sqrtf(x * x + z * z);
+		float elevation = lamp ? atan2f(focus[1] + 1.0f - lamp->pos[1], flat) : 0.87f;
+		// Never so low that shadows stretch across the room, nor so high that they hide under the feet.
+		elevation = std::max(0.6f, std::min(elevation, 1.0f));
+		if (flat < 0.001f) {
+			x = 1.0f;
+			z = 0.0f;
+		}
+		const float length = std::max(0.001f, sqrtf(x * x + z * z));
+		target[0] = x / length * cosf(elevation);
+		target[1] = -sinf(elevation);
+		target[2] = z / length * cosf(elevation);
+	}
+
+	// Turn there over about half a second.
+	const double now = time_now_d();
+	const float step = modelSunTime_ == 0.0 ? 1.0f : (float)std::min(1.0, (now - modelSunTime_) * 3.0);
+	modelSunTime_ = now;
+	for (int i = 0; i < 3; i++)
+		modelSun_[i] += (target[i] - modelSun_[i]) * step;
+	Normalize(modelSun_);
+	memcpy(sun, modelSun_, sizeof(modelSun_));
+	const float ref[3] = { 0.0f, 0.0f, 1.0f };
+	const float alt[3] = { 1.0f, 0.0f, 0.0f };
+	const float *a = std::fabs(sun[2]) < 0.99f ? ref : alt;
+	right[0] = sun[1] * a[2] - sun[2] * a[1];
+	right[1] = sun[2] * a[0] - sun[0] * a[2];
+	right[2] = sun[0] * a[1] - sun[1] * a[0];
+	Normalize(right);
+	up[0] = sun[1] * right[2] - sun[2] * right[1];
+	up[1] = sun[2] * right[0] - sun[0] * right[2];
+	up[2] = sun[0] * right[1] - sun[1] * right[0];
+}
+
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
@@ -1124,7 +1205,7 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 		return;
 
 	float right[3], up[3], sun[3];
-	SunAxes(right, up, sun);
+	AimModelShadows(right, up, sun);
 	// Center the box some way ahead of the camera, which looks along -Z of the view.
 	float center[3];
 	for (int i = 0; i < 3; i++)
@@ -1397,6 +1478,8 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 		// Models shadow themselves too, and need more slack than the ground.
 		dyn[1] = (receiver_ == Receiver::MODEL ? 0.35f : 0.1f) / modelRange_;
 		dyn[2] = 1.0f / MODEL_SHADOW_SIZE;
+		// Under a roof the floor is already in the level's shade: let models still darken it some.
+		dyn[3] = indoors_ && !ActiveMapIs("in") ? 0.4f : 0.0f;
 		render->SetUniformM4x4(&program->u_remDynMat, fromView);
 		GLRFramebuffer *models = (GLRFramebuffer *)draw->GetNativeObject(Draw::NativeObject::FRAMEBUFFER, modelShadow_);
 		render->BindFramebufferAsTexture(models, MODEL_SHADOW_SLOT, GL_DEPTH_BUFFER_BIT);
