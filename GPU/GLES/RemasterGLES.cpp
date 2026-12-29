@@ -73,6 +73,8 @@ constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
 constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
 constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and go.
+constexpr float VEHICLE_REACH = 40.0f;  // Pieces of one vehicle are no farther apart than this.
+constexpr float MAX_HELD_SECONDS = 20.0f;
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 
 struct CasterUB {
@@ -896,6 +898,16 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		memcpy(piece.center, modelCenter_, sizeof(piece.center));
 		piece.first = drawStart;
 		piece.end = casters_.size();
+		piece.texture = gstate.getTextureAddress(0);
+		for (int k = 0; k < 3; k++) {
+			float lo = casters_[drawStart + k], hi = lo;
+			for (size_t i = drawStart; i < casters_.size(); i += 5) {
+				lo = std::min(lo, casters_[i + k]);
+				hi = std::max(hi, casters_[i + k]);
+			}
+			if (hi - lo > VEHICLE_WIDTH && hi - lo < 40.0f)
+				piece.large = true;
+		}
 		pieces_.push_back(std::move(piece));
 		// Remember where the wide pieces are: those belong to vehicles.
 		float extent = 0.0f;
@@ -958,6 +970,18 @@ void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const floa
 	out[15] = 1.0f;
 }
 
+bool RemasterGLES::OnScreen(const float *position) const {
+	float v[3];
+	for (int k = 0; k < 3; k++)
+		v[k] = view_[k] * position[0] + view_[3 + k] * position[1] + view_[6 + k] * position[2] + view_[9 + k];
+	const float w = proj_[11] * v[2];
+	if (w < 0.5f)
+		return false;
+	const float x = (proj_[0] * v[0] + proj_[8] * v[2]) / w, y = (proj_[5] * v[1] + proj_[9] * v[2]) / w;
+	// Well inside: what is there and was not drawn is gone.
+	return std::fabs(x) < 0.85f && std::fabs(y) < 0.85f;
+}
+
 // Pairs this frame's model draws with the last one's. What appeared grows in, what is gone fades out.
 void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	const double now = time_now_d();
@@ -965,6 +989,7 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	fadeTime_ = now;
 
 	std::vector<bool> taken(tracked_.size()), matched(pieces_.size());
+	std::vector<std::pair<size_t, size_t>> pairs;  // Then and now.
 	// First the same mesh nearby. Then anything right there, such as another level of detail.
 	for (int pass = 0; pass < 2; pass++) {
 		for (size_t i = 0; i < pieces_.size(); i++) {
@@ -986,8 +1011,64 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 				taken[found] = true;
 				matched[i] = true;
 				piece.shown = tracked_[found].shown;
+				pairs.emplace_back((size_t)found, i);
 			}
 		}
+	}
+	// The game leaves out the pieces of a vehicle that are out of view. While others of it are still
+	// drawn, those left out move along with them.
+	std::vector<Piece> held;
+	for (size_t j = 0; j < tracked_.size(); j++) {
+		Piece &old = tracked_[j];
+		if (taken[j] || old.shown < 1.0f || old.held > MAX_HELD_SECONDS || OnScreen(old.center))
+			continue;
+		bool vehicle = old.large;
+		std::vector<std::pair<const float *, const float *>> moves;
+		float from[3]{}, to[3]{};
+		for (const auto &pair : pairs) {
+			const Piece &was = tracked_[pair.first];
+			const float d[3] = { was.center[0] - old.center[0], was.center[1] - old.center[1], was.center[2] - old.center[2] };
+			if (was.texture != old.texture || Dot(d, d) > VEHICLE_REACH * VEHICLE_REACH)
+				continue;
+			const Piece &is = pieces_[pair.second];
+			vehicle = vehicle || is.large;
+			moves.emplace_back(was.center, is.center);
+			for (int k = 0; k < 3; k++) {
+				from[k] += was.center[k];
+				to[k] += is.center[k];
+			}
+		}
+		if (!vehicle || moves.empty())
+			continue;
+		for (int k = 0; k < 3; k++) {
+			from[k] /= (float)moves.size();
+			to[k] /= (float)moves.size();
+		}
+		// How it turned about the vertical. Two pieces or fewer say too little about that.
+		float angle = 0.0f;
+		if (moves.size() > 2) {
+			float along = 0.0f, across = 0.0f;
+			for (const auto &move : moves) {
+				const float ax = move.first[0] - from[0], az = move.first[2] - from[2];
+				const float bx = move.second[0] - to[0], bz = move.second[2] - to[2];
+				along += ax * bx + az * bz;
+				across += ax * bz - az * bx;
+			}
+			angle = std::max(-0.05f, std::min(atan2f(across, along), 0.05f));
+		}
+		const float cosine = cosf(angle), sine = sinf(angle);
+		auto move = [&](float *p) {
+			const float x = p[0] - from[0], z = p[2] - from[2];
+			p[0] = to[0] + cosine * x - sine * z;
+			p[1] += to[1] - from[1];
+			p[2] = to[2] + sine * x + cosine * z;
+		};
+		move(old.center);
+		for (size_t i = 0; i + 5 <= old.triangles.size(); i += 5)
+			move(&old.triangles[i]);
+		old.held += step * SHADOW_FADE_SECONDS;
+		taken[j] = true;
+		held.push_back(std::move(old));
 	}
 	for (Piece &piece : pieces_) {
 		piece.shown = std::min(1.0f, piece.shown + step);
@@ -1000,6 +1081,8 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 		if (tracked_[j].shown > 0.0f)
 			pieces_.push_back(std::move(tracked_[j]));
 	}
+	for (Piece &piece : held)
+		pieces_.push_back(std::move(piece));
 	tracked_.swap(pieces_);
 	pieces_.clear();
 }

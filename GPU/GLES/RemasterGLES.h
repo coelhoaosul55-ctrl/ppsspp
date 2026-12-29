@@ -117,12 +117,16 @@ private:
 		float center[3];
 		size_t first, end;  // Its floats in casters_.
 		float shown;      // 0 to 1.
+		uint32_t texture;  // The pieces of one vehicle share it.
+		bool large;        // Too big to be part of a person.
+		float held;        // Seconds since the game last drew it, while its vehicle is still in sight.
 		std::vector<float> triangles;  // Kept once the frame is over.
 	};
 	std::vector<Piece> pieces_;   // Drawn in this frame.
 	std::vector<Piece> tracked_;  // Casting since the last one, including those fading away.
 	double fadeTime_ = 0.0;
 	void FadePieces(const std::vector<float> &casters);
+	bool OnScreen(const float *position) const;
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
