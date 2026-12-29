@@ -81,6 +81,11 @@ constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and
 constexpr float VEHICLE_REACH = 40.0f;  // Pieces of one vehicle are no farther apart than this.
 constexpr float MAX_HELD_SECONDS = 20.0f;
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
+// The view banks toward the side the player moves to on foot: degrees at most, and the sideways
+// speed (world units a second) where that starts and where it is complete.
+constexpr float ROLL_DEGREES = 1.5f;
+constexpr float ROLL_FROM_SPEED = 0.6f;
+constexpr float ROLL_FULL_SPEED = 3.5f;
 
 struct CasterUB {
 	float light[16];
@@ -179,6 +184,41 @@ void main() {
   fragColor = vec4(sum / total, color.a);
 }
 )";
+
+const char *const rollVsSource = R"(
+in vec2 a_position;
+in vec2 a_texcoord0;
+out vec2 v_at;
+void main() {
+  v_at = a_texcoord0;
+  gl_Position = vec4(a_position, 0.0, 1.0);
+}
+)";
+
+// The finished 3D picture turned about its middle, enlarged just enough to keep the corners covered.
+const char *const rollFsSource = R"(
+uniform sampler2D s_color;
+uniform vec4 u_region, u_turn, u_size;
+in vec2 v_at;
+out vec4 fragColor;
+void main() {
+  vec2 p = (v_at - 0.5) * u_size.xy;
+  vec2 q = vec2(u_turn.x * p.x - u_turn.y * p.y, u_turn.y * p.x + u_turn.x * p.y) * u_turn.z;
+  fragColor = texture(s_color, (q / u_size.xy + 0.5) * u_region.xy);
+}
+)";
+
+struct RollUB {
+	float region[4];  // used part of the texture
+	float turn[4];    // cosine, sine, one over the enlargement
+	float size[4];    // the screen in PSP pixels
+};
+
+const UniformBufferDesc rollUBDesc{ sizeof(RollUB), {
+	{ "u_region", -1, 0, UniformType::FLOAT4, offsetof(RollUB, region) },
+	{ "u_turn", -1, 1, UniformType::FLOAT4, offsetof(RollUB, turn) },
+	{ "u_size", -1, 2, UniformType::FLOAT4, offsetof(RollUB, size) },
+} };
 
 const char *const groundVsSource = R"(
 in vec2 a_position;
@@ -494,6 +534,18 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	static const SamplerDef groundSamplers[] = { { 0, "s_depth" }, { 1, "s_shadow" }, { 2, "s_far" } };
 	PipelineDesc groundDesc{ Primitive::TRIANGLE_LIST, { groundVs, groundFs }, blurLayout, noDepth, multiply, raster, &groundUBDesc, groundSamplers };
 	ground_ = draw->CreateGraphicsPipeline(groundDesc, "remaster_ground");
+	ShaderModule *rollVs = compile(ShaderStage::Vertex, rollVsSource, "remaster_roll_vs");
+	ShaderModule *rollFs = compile(ShaderStage::Fragment, rollFsSource, "remaster_roll_fs");
+	if (rollVs && rollFs) {
+		// Color only: alpha holds the PSP's stencil.
+		BlendState *colorOnly = draw->CreateBlendState({ false, 0x7 });
+		static const SamplerDef rollSamplers[] = { { 0, "s_color" } };
+		PipelineDesc rollDesc{ Primitive::TRIANGLE_LIST, { rollVs, rollFs }, blurLayout, noDepth, colorOnly, raster, &rollUBDesc, rollSamplers };
+		roll_ = draw->CreateGraphicsPipeline(rollDesc, "remaster_roll");
+		colorOnly->Release();
+		rollVs->Release();
+		rollFs->Release();
+	}
 	ShaderModule *dustVs = compile(ShaderStage::Vertex, dustVsSource, "remaster_dust_vs");
 	ShaderModule *dustFs = compile(ShaderStage::Fragment, dustFsSource, "remaster_dust_fs");
 	if (dustVs && dustFs) {
@@ -519,6 +571,11 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	sampler.wrapU = TextureAddressMode::REPEAT;
 	sampler.wrapV = TextureAddressMode::REPEAT;
 	repeat_ = draw->CreateSamplerState(sampler);
+	sampler.magFilter = TextureFilter::LINEAR;
+	sampler.minFilter = TextureFilter::LINEAR;
+	sampler.wrapU = TextureAddressMode::CLAMP_TO_EDGE;
+	sampler.wrapV = TextureAddressMode::CLAMP_TO_EDGE;
+	linear_ = draw->CreateSamplerState(sampler);
 
 	// The pipelines keep what they need.
 	casterVs->Release();
@@ -531,7 +588,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	depthWrite->Release();
 	noDepth->Release();
 	raster->Release();
-	return caster_ && erase_ && blur_ && ground_ && dust_ && nearest_ && repeat_;
+	return caster_ && erase_ && blur_ && ground_ && dust_ && roll_ && nearest_ && repeat_ && linear_;
 }
 
 void RemasterGLES::DeviceLost() {
@@ -541,6 +598,8 @@ void RemasterGLES::DeviceLost() {
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
 	if (dust_) { dust_->Release(); dust_ = nullptr; }
+	if (roll_) { roll_->Release(); roll_ = nullptr; }
+	if (linear_) { linear_->Release(); linear_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
 	if (repeat_) { repeat_->Release(); repeat_ = nullptr; }
@@ -686,6 +745,11 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// After the blur, which would smear them with what is behind. Space has no air.
 			if (generic_ || AirAround())
 				ApplyDust(draw, fbman, copied);
+			// Last, so that everything in the scene banks together. The HUD comes after and stays level.
+			if (!generic_) {
+				UpdateRoll();
+				ApplyRoll(draw, fbman);
+			}
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
 			SelectLights();
@@ -1570,6 +1634,102 @@ bool RemasterGLES::ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 	fbman->RebindFramebuffer("after remaster blur");
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return true;
+}
+
+// On foot the camera follows close behind the player, whose parts sit in the middle of the view. How fast
+// that spot moves sideways is how fast the player strafes; turning around it does not count.
+void RemasterGLES::UpdateRoll() {
+	const double now = time_now_d();
+	const float dt = (float)std::max(0.0, std::min(now - rollTime_, 0.1));
+	rollTime_ = now;
+
+	float depth = 0.0f;
+	int parts = 0;
+	bool vehicle = false;
+	if (LevelInView() && !ActiveMapIs("sp")) {
+		for (const Piece &piece : pieces_) {
+			float camera[3];
+			for (int k = 0; k < 3; k++)
+				camera[k] = view_[k] * piece.center[0] + view_[3 + k] * piece.center[1] + view_[6 + k] * piece.center[2] + view_[9 + k];
+			if (piece.large) {
+				// Something big right ahead: riding it, or too close to tell.
+				vehicle = vehicle || (std::fabs(camera[0]) < 2.0f && camera[2] < -2.0f && camera[2] > -12.0f);
+			} else if (std::fabs(camera[0]) < 0.8f && camera[1] > -2.2f && camera[1] < 0.8f && camera[2] < -2.0f && camera[2] > -8.5f) {
+				depth -= camera[2];
+				parts++;
+			}
+		}
+	}
+
+	float target = 0.0f;
+	if (parts > 0 && !vehicle) {
+		depth /= (float)parts;
+		float focus[3];
+		for (int i = 0; i < 3; i++)
+			focus[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * depth;
+		if (onFoot_ && dt > 0.001f) {
+			float speed = 0.0f;
+			for (int i = 0; i < 3; i++)
+				speed += (focus[i] - rollFocus_[i]) * view_[i * 3];
+			speed /= dt;
+			// Faster than anyone runs is a respawn or a cut.
+			if (std::fabs(speed) < 25.0f) {
+				const float share = std::max(0.0f, std::min((std::fabs(speed) - ROLL_FROM_SPEED) / (ROLL_FULL_SPEED - ROLL_FROM_SPEED), 1.0f));
+				target = (speed < 0.0f ? -share : share) * ROLL_DEGREES * 3.14159265f / 180.0f;
+			}
+		}
+		memcpy(rollFocus_, focus, sizeof(rollFocus_));
+		onFoot_ = true;
+	} else {
+		onFoot_ = false;
+	}
+	bank_ += (target - bank_) * (1.0f - expf(-dt * 6.0f));
+}
+
+bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
+	// Too little to see is not worth a copy of the picture.
+	if (std::fabs(bank_) < 0.0005f || failed_ || !vfb || !vfb->fbo)
+		return false;
+	if (!roll_ && !CreateObjects(draw)) {
+		failed_ = true;
+		return false;
+	}
+	int w, h;
+	float scale;
+	if (!PrepareCopy(draw, vfb, &w, &h, &scale))
+		return false;
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
+
+	const float regionW = std::min((float)w, vfb->width * scale);
+	const float regionH = std::min((float)h, vfb->height * scale);
+	RollUB ub{};
+	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
+	ub.turn[0] = cosf(bank_);
+	ub.turn[1] = sinf(bank_);
+	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height));
+	ub.size[0] = vfb->width; ub.size[1] = vfb->height;
+
+	static const float triangle[] = {
+		-1.0f, -1.0f, 0.0f, 0.0f,
+		 3.0f, -1.0f, 2.0f, 0.0f,
+		-1.0f,  3.0f, 0.0f, 2.0f,
+	};
+	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_roll");
+	draw->SetViewport({ 0.0f, 0.0f, regionW, regionH, 0.0f, 1.0f });
+	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
+	draw->BindPipeline(roll_);
+	draw->BindFramebufferAsTexture(copy_, 0, Aspect::COLOR_BIT, 0);
+	draw->BindSamplerStates(0, 1, &linear_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->DrawUP(triangle, 3);
+
+	draw->BindTexture(0, nullptr);
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	fbman->RebindFramebuffer("after remaster roll");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
 	return true;
 }

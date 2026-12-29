@@ -82,6 +82,12 @@ private:
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
 	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied);
 	void RememberViewport();
+	void UpdateRoll();
+	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	float bank_ = 0.0f;  // The view's roll now, in radians.
+	float rollFocus_[3]{};
+	double rollTime_ = 0.0;
+	bool onFoot_ = false;
 	// Is the level still on screen? The last one stays chosen after going back to the menus.
 	bool LevelInView() const;
 	// Are particles in order? On the ground and inside ships only.
@@ -170,6 +176,8 @@ private:
 
 	Draw::Pipeline *caster_ = nullptr;
 	Draw::Pipeline *dust_ = nullptr;
+	Draw::Pipeline *roll_ = nullptr;
+	Draw::SamplerState *linear_ = nullptr;
 	const RemasterMap *roofMap_ = nullptr;  // The level roofs_ was built from.
 	std::vector<float> roofs_;              // Heights (the game's up is -Y), one per unit of ground.
 	// Lowest point of the models over each spot of ground, from the last frame: where their feet are.
