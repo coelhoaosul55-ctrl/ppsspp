@@ -99,6 +99,8 @@ private:
 	double wipeTime_ = 0.0;
 	int wipeStyle_ = 0, wipeWay_ = 0;
 	bool sceneDrawn_ = false, wasScene_ = false;
+	bool menuDrawn_ = false, wasMenu_ = false;  // A menu over the battle.
+	double respawnUntil_ = 0.0;
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	int shownMap_ = -1;
 	float shownCamera_[3]{};

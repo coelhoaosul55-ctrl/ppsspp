@@ -47,6 +47,8 @@ namespace {
 
 // Fewer 3D flushes than this is not a game scene (menus, loading screens).
 constexpr int MIN_SCENE_DRAWS = 30;
+// Enough once a level is on screen. A corridor, or the death camera in one, draws less than twenty times.
+constexpr int MIN_LEVEL_DRAWS = 6;
 // Scenery draws found in a map file before that map is taken to be the one in play.
 constexpr int MIN_MAP_MATCHES = 12;
 // Texture unit for the shadow map, which the emulated GPU does not use.
@@ -91,6 +93,10 @@ constexpr float ROLL_FULL_SPEED = 3.5f;
 constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
 constexpr float CUT_DISTANCE = 25.0f;   // A camera that moves this far in one frame was put somewhere else.
+// How long after a menu closes a jump of the camera still counts as coming back to life.
+constexpr double RESPAWN_SECONDS = 20.0;
+// How dark the game makes what is behind its menus.
+constexpr int MENU_SHADE_ALPHA = 0x91;
 
 struct CasterUB {
 	float light[16];
@@ -766,6 +772,8 @@ void RemasterGLES::SunDirection(float out[3]) const {
 	out[2] = cosf(elevation) * cosf(azimuth);
 }
 
+static bool IsMenuShade(const void *verts, int stride, int vertexCount);
+
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount) {
 	receiver_ = Receiver::NONE;
 	liveCaster_ = false;
@@ -791,7 +799,10 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	// Some games draw their HUD with an ordinary transform and a flat projection instead.
 	if (gstate.isModeThrough() || (generic_ && gstate.projMatrix[11] == 0.0f && !gstate.isDepthTestEnabled())) {
 		// First 2D draw over the finished scene: the HUD starts here.
-		if (sceneDraws_ >= MIN_SCENE_DRAWS) {
+		const bool level = !generic_ && LevelInView();
+		if (sceneDraws_ >= (level ? MIN_LEVEL_DRAWS : MIN_SCENE_DRAWS)) {
+			// The menus over a battle, the one after dying among them, first darken all of it.
+			menuDrawn_ = level && IsMenuShade(verts, stride, vertexCount);
 			// Before the blur, so the shadows soften with what they fall on.
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
@@ -1829,7 +1840,9 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 	// The same buffer again is the same game frame again.
 	if (vfb->fb_address != shownAddress_) {
 		const bool scene = sceneDrawn_;
+		const bool menu = scene && menuDrawn_;
 		sceneDrawn_ = false;
+		menuDrawn_ = false;
 		float camera[3]{};
 		float moved = 0.0f;
 		if (scene) {
@@ -1838,8 +1851,15 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 			const float step[3] = { camera[0] - shownCamera_[0], camera[1] - shownCamera_[1], camera[2] - shownCamera_[2] };
 			moved = sqrtf(Dot(step, step));
 		}
-		// Into or out of battle, to another of its maps, or the camera put somewhere else.
-		const bool changed = scene != wasScene_ || (scene && (moved > CUT_DISTANCE || activeMap_ != shownMap_));
+		if (wasMenu_ && !menu)
+			respawnUntil_ = now + RESPAWN_SECONDS;
+		// Into or out of battle, to another of its maps, or a menu opening or closing over it. The camera
+		// also jumps when dying, which is not worth a wipe: only the jump to where one comes back is.
+		const bool respawn = scene && moved > CUT_DISTANCE && now < respawnUntil_;
+		const bool changed = scene != wasScene_ || menu != wasMenu_ || respawn || (scene && activeMap_ != shownMap_);
+		if (respawn)
+			respawnUntil_ = 0.0;
+		wasMenu_ = menu;
 		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
 			// The buffer shown until now still holds the old scene.
 			VirtualFramebuffer *old = nullptr;
@@ -2392,6 +2412,20 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	fbman->RebindFramebuffer("after remaster dust");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
 	return true;
+}
+
+// A see-through black rectangle over the whole screen.
+static bool IsMenuShade(const void *verts, int stride, int vertexCount) {
+	if (!gstate.isModeThrough() || gstate.isTextureMapEnabled() || !gstate.isAlphaBlendEnabled() || vertexCount != 2)
+		return false;
+	if ((gstate.materialambient & 0xffffff) != 0 || (gstate.materialalpha & 0xff) != MENU_SHADE_ALPHA)
+		return false;
+	if ((gstate.vertType & (GE_VTYPE_POS_MASK | GE_VTYPE_COL_MASK | GE_VTYPE_IDX_MASK)) != GE_VTYPE_POS_16BIT || stride < 6)
+		return false;
+	// The position comes last.
+	const int16_t *a = (const int16_t *)((const uint8_t *)verts + stride - 6);
+	const int16_t *b = (const int16_t *)((const uint8_t *)verts + 2 * stride - 6);
+	return std::abs(b[0] - a[0]) >= 480 && std::abs(b[1] - a[1]) >= 272;
 }
 
 bool RemasterGLES::LevelInView() const {
