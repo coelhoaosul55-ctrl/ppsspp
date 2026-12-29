@@ -93,9 +93,9 @@ constexpr float ROLL_FULL_SPEED = 3.5f;
 constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
 constexpr float CUT_DISTANCE = 25.0f;   // A camera that moves this far in one frame was put somewhere else.
-// How long after a menu closes a jump of the camera still counts as coming back to life.
+// How long after the scoreboard closes a jump of the camera still counts as coming back to life.
 constexpr double RESPAWN_SECONDS = 20.0;
-// How dark the game makes what is behind its menus.
+// How dark the game makes what is behind its menus and the scoreboard.
 constexpr int MENU_SHADE_ALPHA = 0x91;
 
 struct CasterUB {
@@ -773,6 +773,7 @@ void RemasterGLES::SunDirection(float out[3]) const {
 }
 
 static bool IsMenuShade(const void *verts, int stride, int vertexCount);
+static bool IsTeamEmblem(const void *verts, int stride, int vertexCount);
 
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount) {
 	receiver_ = Receiver::NONE;
@@ -799,10 +800,13 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	// Some games draw their HUD with an ordinary transform and a flat projection instead.
 	if (gstate.isModeThrough() || (generic_ && gstate.projMatrix[11] == 0.0f && !gstate.isDepthTestEnabled())) {
 		// First 2D draw over the finished scene: the HUD starts here.
+		// The scoreboard shown after dying darkens the battle and then draws the teams' emblems. The pause
+		// menu darkens it the same way, but has no emblems.
+		if (shadeDrawn_ && IsTeamEmblem(verts, stride, vertexCount))
+			menuDrawn_ = true;
 		const bool level = !generic_ && LevelInView();
 		if (sceneDraws_ >= (level ? MIN_LEVEL_DRAWS : MIN_SCENE_DRAWS)) {
-			// The menus over a battle, the one after dying among them, first darken all of it.
-			menuDrawn_ = level && IsMenuShade(verts, stride, vertexCount);
+			shadeDrawn_ = level && IsMenuShade(verts, stride, vertexCount);
 			// Before the blur, so the shadows soften with what they fall on.
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
@@ -1843,6 +1847,7 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		const bool menu = scene && menuDrawn_;
 		sceneDrawn_ = false;
 		menuDrawn_ = false;
+		shadeDrawn_ = false;
 		float camera[3]{};
 		float moved = 0.0f;
 		if (scene) {
@@ -1853,7 +1858,7 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		}
 		if (wasMenu_ && !menu)
 			respawnUntil_ = now + RESPAWN_SECONDS;
-		// Into or out of battle, to another of its maps, or a menu opening or closing over it. The camera
+		// Into or out of battle, to another of its maps, or the scoreboard opening or closing over it. The camera
 		// also jumps when dying, which is not worth a wipe: only the jump to where one comes back is.
 		const bool respawn = scene && moved > CUT_DISTANCE && now < respawnUntil_;
 		const bool changed = scene != wasScene_ || menu != wasMenu_ || respawn || (scene && activeMap_ != shownMap_);
@@ -2414,17 +2419,38 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	return true;
 }
 
+// The two corners of a single 2D rectangle, or false for anything else.
+static bool RectCorners(const void *verts, int stride, int vertexCount, const int16_t **a, const int16_t **b) {
+	if (!gstate.isModeThrough() || vertexCount != 2 || stride < 6)
+		return false;
+	if ((gstate.vertType & (GE_VTYPE_POS_MASK | GE_VTYPE_COL_MASK | GE_VTYPE_IDX_MASK)) != GE_VTYPE_POS_16BIT)
+		return false;
+	// The position comes last.
+	*a = (const int16_t *)((const uint8_t *)verts + stride - 6);
+	*b = (const int16_t *)((const uint8_t *)verts + 2 * stride - 6);
+	return true;
+}
+
+// A small square picture near the top of the screen, from a 64x64 texture.
+static bool IsTeamEmblem(const void *verts, int stride, int vertexCount) {
+	const int16_t *a, *b;
+	if (!RectCorners(verts, stride, vertexCount, &a, &b))
+		return false;
+	if (!gstate.isTextureMapEnabled() || gstate.getTextureWidth(0) != 64 || gstate.getTextureHeight(0) != 64)
+		return false;
+	const int width = std::abs(b[0] - a[0]);
+	return width >= 20 && width <= 32 && std::max(a[1], b[1]) <= 48;
+}
+
 // A see-through black rectangle over the whole screen.
 static bool IsMenuShade(const void *verts, int stride, int vertexCount) {
-	if (!gstate.isModeThrough() || gstate.isTextureMapEnabled() || !gstate.isAlphaBlendEnabled() || vertexCount != 2)
+	const int16_t *a, *b;
+	if (!RectCorners(verts, stride, vertexCount, &a, &b))
+		return false;
+	if (gstate.isTextureMapEnabled() || !gstate.isAlphaBlendEnabled())
 		return false;
 	if ((gstate.materialambient & 0xffffff) != 0 || (gstate.materialalpha & 0xff) != MENU_SHADE_ALPHA)
 		return false;
-	if ((gstate.vertType & (GE_VTYPE_POS_MASK | GE_VTYPE_COL_MASK | GE_VTYPE_IDX_MASK)) != GE_VTYPE_POS_16BIT || stride < 6)
-		return false;
-	// The position comes last.
-	const int16_t *a = (const int16_t *)((const uint8_t *)verts + stride - 6);
-	const int16_t *b = (const int16_t *)((const uint8_t *)verts + 2 * stride - 6);
 	return std::abs(b[0] - a[0]) >= 480 && std::abs(b[1] - a[1]) >= 272;
 }
 

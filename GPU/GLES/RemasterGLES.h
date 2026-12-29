@@ -99,7 +99,8 @@ private:
 	double wipeTime_ = 0.0;
 	int wipeStyle_ = 0, wipeWay_ = 0;
 	bool sceneDrawn_ = false, wasScene_ = false;
-	bool menuDrawn_ = false, wasMenu_ = false;  // A menu over the battle.
+	bool shadeDrawn_ = false;  // The battle was darkened in the frame being drawn.
+	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard over the battle.
 	double respawnUntil_ = 0.0;
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	int shownMap_ = -1;
