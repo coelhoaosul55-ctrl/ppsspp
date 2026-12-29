@@ -75,7 +75,6 @@ constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
 constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and go.
 constexpr float VEHICLE_REACH = 40.0f;  // Pieces of one vehicle are no farther apart than this.
 constexpr float MAX_HELD_SECONDS = 20.0f;
-constexpr float REFLECT_DARK = 0.22f;  // Floors darker than this mirror fully, fading out above it.
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 
 struct CasterUB {
@@ -237,114 +236,6 @@ void main() {
   fragColor = vec4(mix(vec3(1.0), vec3(0.45, 0.48, 0.6), shade), 1.0);
 }
 )";
-
-// Mirrors what is on screen in the dark floors inside ships, by walking the reflected ray through the depth.
-const char *const reflectFsSource = R"(
-uniform sampler2D s_depth;
-uniform sampler2D s_color;
-uniform vec4 u_zrow, u_vpz, u_proj, u_screen, u_region, u_up;
-in vec2 v_uv;
-out vec4 fragColor;
-
-float viewZ(float d) {
-  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
-  return (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
-}
-
-vec2 project(vec3 p) {
-  float w = u_zrow.z * p.z + u_zrow.w;
-  vec2 ndc = (p.xy * u_proj.xy + u_proj.zw * p.z) / w;
-  return (ndc - u_screen.yw) / u_screen.xz;
-}
-
-bool inside(vec2 uv) {
-  return uv.x > 0.0 && uv.y > 0.0 && uv.x < u_region.x && uv.y < u_region.y;
-}
-
-void main() {
-  fragColor = vec4(0.0);
-  float d = texture(s_depth, v_uv).r;
-  float z = viewZ(d);
-  float w = u_zrow.z * z + u_zrow.w;
-  vec2 ndc = v_uv * u_screen.xz + u_screen.yw;
-  vec3 pos = vec3((ndc * w - u_proj.zw * z) / u_proj.xy, z);
-  vec3 face = normalize(cross(dFdx(pos), dFdy(pos)));
-  if (dot(face, pos) > 0.0) face = -face;
-  // Only floors, and only dark ones.
-  float tone = dot(texture(s_color, v_uv).rgb, vec3(0.3, 0.6, 0.1));
-  float dark = 1.0 - smoothstep(u_up.w, u_up.w + 0.16, tone);
-  if (d * 65536.0 < 2.0 || dot(face, u_up.xyz) < 0.93 || dark <= 0.0)
-    return;
-
-  vec3 toEye = -normalize(pos);
-  vec3 dir = reflect(-toEye, u_up.xyz);
-  vec3 origin = pos + u_up.xyz * 0.06;
-  float t = 0.0, last = 0.0, stride = 0.1;
-  float found = -1.0;
-  vec2 hit = vec2(0.0);
-  bool open = false;
-  for (int i = 0; i < 36; i++) {
-    last = t;
-    t += stride;
-    stride *= 1.11;
-    vec3 p = origin + dir * t;
-    if (p.z > -0.5) break;
-    vec2 uv = project(p);
-    if (!inside(uv)) break;
-    float there = texture(s_depth, uv).r;
-    hit = uv;
-    open = there * 65536.0 < 2.0;
-    if (open) continue;
-    float surface = viewZ(there);
-    if (p.z < surface && surface - p.z < (t - last) * 1.5 + 0.4) {
-      // Narrow down where it went in.
-      float lo = last, hi = t;
-      for (int k = 0; k < 5; k++) {
-        float mid = (lo + hi) * 0.5;
-        vec3 q = origin + dir * mid;
-        vec2 at = project(q);
-        if (q.z < viewZ(texture(s_depth, at).r)) hi = mid; else lo = mid;
-      }
-      hit = project(origin + dir * hi);
-      found = hi;
-      break;
-    }
-  }
-  if (found < 0.0 && !open)
-    return;
-
-  // Softer the farther the ray went, as a polished floor is rather than a mirror.
-  float reach = found < 0.0 ? 20.0 : found;
-  vec2 soft = u_region.zw * (0.6 + reach * 0.25);
-  vec3 color = texture(s_color, hit).rgb * 0.4;
-  color += texture(s_color, hit + soft).rgb * 0.15 + texture(s_color, hit - soft).rgb * 0.15;
-  color += texture(s_color, hit + vec2(soft.x, -soft.y)).rgb * 0.15 + texture(s_color, hit - vec2(soft.x, -soft.y)).rgb * 0.15;
-  vec2 rel = hit / u_region.xy;
-  float edge = smoothstep(0.0, 0.1, rel.x) * smoothstep(0.0, 0.1, 1.0 - rel.x) * smoothstep(0.0, 0.1, rel.y) * smoothstep(0.0, 0.1, 1.0 - rel.y);
-  // Grazing angles mirror more.
-  float grazing = pow(1.0 - clamp(dot(toEye, u_up.xyz), 0.0, 1.0), 3.0);
-  float strength = (0.45 + 0.5 * grazing) * (found < 0.0 ? 0.6 : 1.0 - smoothstep(8.0, 24.0, found));
-  fragColor = vec4(color, strength * dark * edge);
-}
-)";
-
-struct ReflectUB {
-	float zrow[4];    // m10, m14, m11, m15
-	float vpz[4];     // viewport z center, z scale
-	float proj[4];    // m0, m5, m8, m9
-	float screen[4];  // texture coordinate to NDC: x scale and offset, y scale and offset
-	float region[4];  // used part of the texture, texel size
-	float up[4];      // world up in camera space, brightest floor that still reflects
-};
-
-const UniformBufferDesc reflectUBDesc{ sizeof(ReflectUB), {
-	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(ReflectUB, zrow) },
-	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(ReflectUB, vpz) },
-	{ "u_proj", -1, 2, UniformType::FLOAT4, offsetof(ReflectUB, proj) },
-	{ "u_screen", -1, 3, UniformType::FLOAT4, offsetof(ReflectUB, screen) },
-	{ "u_region", -1, 4, UniformType::FLOAT4, offsetof(ReflectUB, region) },
-	{ "u_up", -1, 5, UniformType::FLOAT4, offsetof(ReflectUB, up) },
-} };
 
 const char *const dustVsSource = R"(
 in vec3 a_position;
@@ -594,18 +485,6 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	static const SamplerDef groundSamplers[] = { { 0, "s_depth" }, { 1, "s_shadow" }, { 2, "s_far" } };
 	PipelineDesc groundDesc{ Primitive::TRIANGLE_LIST, { groundVs, groundFs }, blurLayout, noDepth, multiply, raster, &groundUBDesc, groundSamplers };
 	ground_ = draw->CreateGraphicsPipeline(groundDesc, "remaster_ground");
-	ShaderModule *reflectVs = compile(ShaderStage::Vertex, groundVsSource, "remaster_reflect_vs");
-	ShaderModule *reflectFs = compile(ShaderStage::Fragment, reflectFsSource, "remaster_reflect_fs");
-	if (reflectVs && reflectFs) {
-		BlendState *over = draw->CreateBlendState({ true, 0x7,
-			Draw::BlendFactor::SRC_ALPHA, Draw::BlendFactor::ONE_MINUS_SRC_ALPHA, Draw::BlendOp::ADD, Draw::BlendFactor::ZERO, Draw::BlendFactor::ONE, Draw::BlendOp::ADD });
-		static const SamplerDef reflectSamplers[] = { { 0, "s_depth" }, { 1, "s_color" } };
-		PipelineDesc reflectDesc{ Primitive::TRIANGLE_LIST, { reflectVs, reflectFs }, blurLayout, noDepth, over, raster, &reflectUBDesc, reflectSamplers };
-		reflect_ = draw->CreateGraphicsPipeline(reflectDesc, "remaster_reflect");
-		over->Release();
-		reflectVs->Release();
-		reflectFs->Release();
-	}
 	ShaderModule *dustVs = compile(ShaderStage::Vertex, dustVsSource, "remaster_dust_vs");
 	ShaderModule *dustFs = compile(ShaderStage::Fragment, dustFsSource, "remaster_dust_fs");
 	if (dustVs && dustFs) {
@@ -643,7 +522,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	depthWrite->Release();
 	noDepth->Release();
 	raster->Release();
-	return caster_ && erase_ && blur_ && ground_ && reflect_ && dust_ && nearest_ && repeat_;
+	return caster_ && erase_ && blur_ && ground_ && dust_ && nearest_ && repeat_;
 }
 
 void RemasterGLES::DeviceLost() {
@@ -651,7 +530,6 @@ void RemasterGLES::DeviceLost() {
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
-	if (reflect_) { reflect_->Release(); reflect_ = nullptr; }
 	if (dust_) { dust_->Release(); dust_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
@@ -790,9 +668,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// Before the blur, so the shadows soften with what they fall on.
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
-			// Before the blur too, so the reflections soften along with their floor.
-			if (!generic_ && LevelInView() && ActiveMapIs("in"))
-				ApplyReflections(draw, fbman);
 			// In space everything is far away, and the blur would swallow the stars.
 			// Its distances mean nothing in a game with units of its own.
 			if (!generic_ && LevelInView() && !ActiveMapIs("sp"))
@@ -1684,61 +1559,6 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 
 // Draws this frame's casters from the sun, then darkens the finished scene where the sun does not reach.
 // Nothing is carried between frames, so the shadows do not lag behind moving things.
-bool RemasterGLES::ApplyReflections(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
-	using namespace Draw;
-	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
-	if (failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[5] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
-		return false;
-	if (!caster_ && !CreateObjects(draw)) {
-		failed_ = true;
-		return false;
-	}
-	int w, h;
-	float scale;
-	if (!reflect_ || !PrepareCopy(draw, vfb, &w, &h, &scale))
-		return false;
-	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
-	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
-	const float regionW = std::min((float)w, vfb->width * scale);
-	const float regionH = std::min((float)h, vfb->height * scale);
-	ReflectUB ub{};
-	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
-	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
-	ub.proj[0] = proj_[0]; ub.proj[1] = proj_[5]; ub.proj[2] = proj_[8]; ub.proj[3] = proj_[9];
-	ub.screen[0] = w / scale / vpXScale_; ub.screen[1] = (offsetX_ - vpXCenter_) / vpXScale_;
-	ub.screen[2] = h / scale / vpYScale_; ub.screen[3] = (offsetY_ - vpYCenter_) / vpYScale_;
-	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
-	// One PSP pixel.
-	ub.region[2] = scale / w; ub.region[3] = scale / h;
-	// Up is -Y.
-	for (int k = 0; k < 3; k++)
-		ub.up[k] = -view_[3 + k];
-	ub.up[3] = REFLECT_DARK;
-
-	static const float triangle[] = {
-		-1.0f, -1.0f, 0.0f, 0.0f,
-		 3.0f, -1.0f, 2.0f, 0.0f,
-		-1.0f,  3.0f, 0.0f, 2.0f,
-	};
-	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_reflect");
-	draw->SetViewport({ 0.0f, 0.0f, regionW, regionH, 0.0f, 1.0f });
-	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
-	draw->BindPipeline(reflect_);
-	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
-	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
-	draw->BindSamplerStates(0, 1, &nearest_);
-	draw->BindSamplerStates(1, 1, &nearest_);
-	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
-	draw->DrawUP(triangle, 3);
-
-	draw->BindTexture(1, nullptr);
-	draw->BindTexture(0, nullptr);
-	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
-	fbman->RebindFramebuffer("after remaster reflections");
-	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
-	return true;
-}
-
 bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	std::vector<float> casters;
