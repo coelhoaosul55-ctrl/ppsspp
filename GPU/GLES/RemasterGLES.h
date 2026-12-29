@@ -77,6 +77,7 @@ private:
 	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
+	bool ApplyReflections(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
 	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
@@ -167,6 +168,7 @@ private:
 	float modelCenter_[3]{};                // World position of the model being drawn.
 	int roofWidth_ = 0, roofDepth_ = 0;
 	float roofX_ = 0.0f, roofZ_ = 0.0f;
+	Draw::Pipeline *reflect_ = nullptr;  // Screen space reflections on the floors of ships.
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
