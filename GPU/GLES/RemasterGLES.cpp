@@ -72,6 +72,7 @@ constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
 constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
+constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and go.
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 
 struct CasterUB {
@@ -102,11 +103,13 @@ void main() {
 
 const char *const casterFsSource = R"(
 uniform sampler2D s_tex;
-uniform vec4 u_alphaTest;
+uniform vec4 u_alphaTest;  // x: cut-out threshold, y: share of the pixels left out while fading.
 in vec2 v_uv;
 out vec4 fragColor;
 void main() {
   if (u_alphaTest.x > 0.0 && texture(s_tex, v_uv).a < u_alphaTest.x) discard;
+  // A fading shadow is a sparse one: the filtering turns that into a lighter shade.
+  if (u_alphaTest.y > 0.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < u_alphaTest.y) discard;
   fragColor = vec4(1.0);
 }
 )";
@@ -534,6 +537,8 @@ void RemasterGLES::DeviceLost() {
 	if (farShadow_) { farShadow_->Release(); farShadow_ = nullptr; }
 	modelShadowValid_ = false;
 	casters_.clear();
+	pieces_.clear();
+	tracked_.clear();
 	lights_.clear();
 	if (copy_) { copy_->Release(); copy_ = nullptr; }
 	width_ = height_ = 0;
@@ -886,6 +891,12 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		}
 		for (int k = 0; k < 3; k++)
 			modelCenter_[k] = sum[k] * 5.0f / (float)(casters_.size() - drawStart);
+		Piece piece{};
+		piece.key = (uint32_t)count * 2654435761u ^ gstate.getTextureAddress(0) ^ (gstate.vertType << 7);
+		memcpy(piece.center, modelCenter_, sizeof(piece.center));
+		piece.first = drawStart;
+		piece.end = casters_.size();
+		pieces_.push_back(std::move(piece));
 		// Remember where the wide pieces are: those belong to vehicles.
 		float extent = 0.0f;
 		for (int k = 0; k < 3; k += 2) {
@@ -947,6 +958,52 @@ void RemasterGLES::SetLightView(const float lo[3], const float hi[3], const floa
 	out[15] = 1.0f;
 }
 
+// Pairs this frame's model draws with the last one's. What appeared grows in, what is gone fades out.
+void RemasterGLES::FadePieces(const std::vector<float> &casters) {
+	const double now = time_now_d();
+	const float step = (float)(std::min(now - fadeTime_, 0.1) / SHADOW_FADE_SECONDS);
+	fadeTime_ = now;
+
+	std::vector<bool> taken(tracked_.size()), matched(pieces_.size());
+	// First the same mesh nearby. Then anything right there, such as another level of detail.
+	for (int pass = 0; pass < 2; pass++) {
+		for (size_t i = 0; i < pieces_.size(); i++) {
+			if (matched[i])
+				continue;
+			Piece &piece = pieces_[i];
+			float best = pass == 0 ? 4.0f * 4.0f : 1.5f * 1.5f;
+			int found = -1;
+			for (size_t j = 0; j < tracked_.size(); j++) {
+				if (taken[j] || (pass == 0 && tracked_[j].key != piece.key))
+					continue;
+				const float d[3] = { tracked_[j].center[0] - piece.center[0], tracked_[j].center[1] - piece.center[1], tracked_[j].center[2] - piece.center[2] };
+				if (Dot(d, d) < best) {
+					best = Dot(d, d);
+					found = (int)j;
+				}
+			}
+			if (found >= 0) {
+				taken[found] = true;
+				matched[i] = true;
+				piece.shown = tracked_[found].shown;
+			}
+		}
+	}
+	for (Piece &piece : pieces_) {
+		piece.shown = std::min(1.0f, piece.shown + step);
+		piece.triangles.assign(casters.begin() + piece.first, casters.begin() + piece.end);
+	}
+	for (size_t j = 0; j < tracked_.size(); j++) {
+		if (taken[j])
+			continue;
+		tracked_[j].shown -= step;
+		if (tracked_[j].shown > 0.0f)
+			pieces_.push_back(std::move(tracked_[j]));
+	}
+	tracked_.swap(pieces_);
+	pieces_.clear();
+}
+
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
@@ -963,8 +1020,9 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 				found.first->second = std::min(found.first->second, -casters[i + 1]);
 		}
 	}
+	FadePieces(casters);
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
-	if (casters.empty() || failed_ || !vfb || !vfb->fbo)
+	if (tracked_.empty() || failed_ || !vfb || !vfb->fbo)
 		return;
 	if (!caster_ && !CreateObjects(draw)) {
 		failed_ = true;
@@ -1003,10 +1061,24 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 	EraseShadowMap(draw);
 	draw->BindPipeline(caster_);
 	draw->BindSamplerStates(0, 1, &repeat_);
-	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
-	const size_t vertices = casters.size() / 5;
-	for (size_t first = 0; first < vertices; first += 6000)
-		draw->DrawUP(&casters[first * 5], (int)std::min(vertices - first, (size_t)6000));
+	// Everything that is fully there goes in one batch, then each fading piece by itself.
+	std::vector<float> solid;
+	for (const Piece &piece : tracked_) {
+		if (piece.shown >= 1.0f)
+			solid.insert(solid.end(), piece.triangles.begin(), piece.triangles.end());
+	}
+	auto drawTriangles = [&](const std::vector<float> &triangles, float hidden) {
+		ub.alphaTest[1] = hidden;
+		draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+		const size_t vertices = triangles.size() / 5;
+		for (size_t first = 0; first < vertices; first += 6000)
+			draw->DrawUP(&triangles[first * 5], (int)std::min(vertices - first, (size_t)6000));
+	};
+	drawTriangles(solid, 0.0f);
+	for (const Piece &piece : tracked_) {
+		if (piece.shown < 1.0f)
+			drawTriangles(piece.triangles, 1.0f - piece.shown);
+	}
 
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 	fbman->RebindFramebuffer("after remaster model shadows");

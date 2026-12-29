@@ -111,6 +111,18 @@ private:
 	std::vector<Glow> glows_;   // Collected during this frame.
 	std::vector<Glow> lights_;  // Lighting this frame, carried over and smoothed between frames.
 	std::unordered_set<uint64_t> wide_, wideNext_;  // Ground cells under vehicles: last frame, this one.
+	// One model draw, followed from frame to frame so that its shadow can fade in and out.
+	struct Piece {
+		uint32_t key;     // What is being drawn: alike for the same mesh.
+		float center[3];
+		size_t first, end;  // Its floats in casters_.
+		float shown;      // 0 to 1.
+		std::vector<float> triangles;  // Kept once the frame is over.
+	};
+	std::vector<Piece> pieces_;   // Drawn in this frame.
+	std::vector<Piece> tracked_;  // Casting since the last one, including those fading away.
+	double fadeTime_ = 0.0;
+	void FadePieces(const std::vector<float> &casters);
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
