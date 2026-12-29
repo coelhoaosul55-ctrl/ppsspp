@@ -1049,7 +1049,7 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "    if (dot(n, v_remView) > 0.0) n = -n;\n");  // Face the camera.
 			WRITE(p, "    highp vec3 bumped = n;\n");
 			if (relief) {
-				WRITE(p, "    if (u_remExtra.x > 0.0) {\n");
+				WRITE(p, "    if (u_remExtra.x > 0.0 && v_remView.z != 0.0) {\n");
 				WRITE(p, "      highp vec2 uv = v_texcoord.xy;\n");
 				WRITE(p, "      const vec3 lum = vec3(0.3, 0.6, 0.1);\n");
 				WRITE(p, "      float h = dot(texture(tex, uv).rgb, lum);\n");
@@ -1059,7 +1059,9 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 				WRITE(p, "      highp vec3 r2 = cross(n, dpx);\n");
 				WRITE(p, "      highp float det = dot(dpx, r1);\n");
 				WRITE(p, "      bumped = normalize(abs(det) * n - u_remExtra.x * sign(det) * (hx * r1 + hy * r2));\n");
-				WRITE(p, "      v.rgb *= clamp(1.0 + 0.9 * (dot(bumped, u_remViewSun.xyz) - dot(n, u_remViewSun.xyz)), 0.4, 1.8);\n");
+				// A distance in w, when set, is where the relief has faded out.
+				WRITE(p, "      float deep = u_remViewSun.w > 0.0 ? 1.0 - smoothstep(0.6 * u_remViewSun.w, u_remViewSun.w, -v_remView.z) : 1.0;\n");
+				WRITE(p, "      v.rgb *= clamp(1.0 + 0.9 * deep * (dot(bumped, u_remViewSun.xyz) - dot(n, u_remViewSun.xyz)), 0.4, 1.8);\n");
 				WRITE(p, "    }\n");
 			}
 			WRITE(p, "    for (int i = 0; i < int(u_remExtra.y); i++) {\n");

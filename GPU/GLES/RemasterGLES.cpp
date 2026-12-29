@@ -65,6 +65,10 @@ constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
 constexpr float LIVE_SHADOW = 0.8f;
+// Relief there fades out by this distance: it costs texture reads, and cannot be made out farther off.
+constexpr float LIVE_RELIEF_REACH = 60.0f;
+// Deeper than on Battlefront, whose textures have more contrast.
+constexpr int LIVE_RELIEF = 60;
 // Floating motes, in the game's units: they fill a cube around the camera and repeat beyond it.
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
@@ -1375,6 +1379,14 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	float look[4]{};
 	float extra[4]{};
 	if (receiver_ == Receiver::NONE) {
+		// Without level files: texture relief on what is solid, textured and not a cut-out like leaves.
+		if (generic_ && liveCaster_ && gstate.isTextureMapEnabled() && gstate.getUVGenMode() == GE_TEXMAP_TEXTURE_COORDS &&
+			(!gstate.isAlphaTestEnabled() || gstate_c.textureSolidAlpha)) {
+			extra[0] = LIVE_RELIEF * 0.005f;
+			extra[2] = 1.0f;
+			const float sun[4] = { liveSun_[0], liveSun_[1], liveSun_[2], LIVE_RELIEF_REACH };
+			render->SetUniformF(&program->u_remViewSun, 4, sun);
+		}
 		render->SetUniformF(&program->u_remLook, 4, look);
 		render->SetUniformF(&program->u_remExtra, 4, extra);
 		return;
@@ -1725,6 +1737,9 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 		for (int i = 0; i < 3; i++)
 			sun[i] = flat[i] * cosf(minElevation) + up[i] * sinf(minElevation);
 	}
+
+	// For the relief of the next frame.
+	memcpy(liveSun_, sun, sizeof(liveSun_));
 
 	float right[3], lightUp[3];
 	const float *ref = up;

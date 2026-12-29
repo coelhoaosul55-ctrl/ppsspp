@@ -161,6 +161,7 @@ private:
 	bool liveCaster_ = false;  // The draw being flushed casts a shadow.
 	std::vector<CasterBatch> casterBatches_;
 	float gameSun_[3]{};       // Toward the game's brightest directional light.
+	float liveSun_[3]{ -0.5f, 0.7f, 0.5f };  // The sun the live shadows last used, in camera space.
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
 	int gameSunWeight_ = 0;    // Its brightness, among the lights seen this frame.
 	bool haveGameSun_ = false;
