@@ -264,16 +264,20 @@ in float v_z;
 out vec4 fragColor;
 
 void main() {
+  // The corners of the square show nothing: leave before reading any texture.
+  float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
+  if (round <= 0.0) discard;
   float d = texture(s_depth, v_uv).r;
   float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
   float sceneZ = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
   float open = d * 65536.0 < 2.0 ? 1.0 : clamp((v_z - sceneZ) * 2.0, 0.0, 1.0);
-  float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
   // Neither in the player's face nor popping in at the edge of the cube.
   float range = smoothstep(1.0, 3.0, -v_z) * (1.0 - smoothstep(u_range.x, u_range.y, -v_z));
   // How visible they are depends on what is behind: z over light, w over dark.
-  float light = smoothstep(0.2, 0.65, dot(texture(s_color, v_uv).rgb, vec3(0.3, 0.6, 0.1)));
-  fragColor = vec4(u_color.rgb, mix(u_range.w, u_range.z, light) * open * round * range);
+  float alpha = u_range.z;
+  if (u_range.w != u_range.z)
+    alpha = mix(u_range.w, u_range.z, smoothstep(0.2, 0.65, dot(texture(s_color, v_uv).rgb, vec3(0.3, 0.6, 0.1))));
+  fragColor = vec4(u_color.rgb, alpha * open * round * range);
 }
 )";
 
@@ -672,11 +676,12 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 				ApplyLiveShadows(draw, fbman);
 			// In space everything is far away, and the blur would swallow the stars.
 			// Its distances mean nothing in a game with units of its own.
+			bool copied = false;
 			if (!generic_ && LevelInView() && !ActiveMapIs("sp"))
-				ApplyBlur(draw, fbman);
+				copied = ApplyBlur(draw, fbman);
 			// After the blur, which would smear them with what is behind. Space has no air.
 			if (generic_ || AirAround())
-				ApplyDust(draw, fbman);
+				ApplyDust(draw, fbman, copied);
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
 			SelectLights();
@@ -1730,7 +1735,7 @@ void RemasterGLES::RememberViewport() {
 }
 
 // The motes live in the world, so the camera moves through them. They are projected here and drawn as small squares.
-bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied) {
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
@@ -1753,6 +1758,8 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	if (snow && roofMap_ != maps_[activeMap_].get())
 		BuildRoofs(*maps_[activeMap_]);
 	const int count = snow ? SNOW_COUNT : DUST_COUNT;
+	// Where they have faded to nothing, near and far: those are not worth drawing.
+	const float farEnd = snow ? 18.0f : 14.0f;
 	const float box = snow ? SNOW_BOX : DUST_BOX;
 	quads.reserve(count * 30);
 	u32 seed = 1;
@@ -1775,16 +1782,11 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 			offset[k] -= box * floorf(offset[k] / box + 0.5f);
 		}
 		const float size = (snow ? SNOW_RADIUS : DUST_RADIUS) * (0.5f + next());
-		if (snow) {
-			const float position[3] = { camera[0] + offset[0], camera[1] + offset[1], camera[2] + offset[2] };
-			if (Sheltered(position))
-				continue;
-		}
 		float v[3];
 		for (int k = 0; k < 3; k++)
 			v[k] = view_[k] * offset[0] + view_[3 + k] * offset[1] + view_[6 + k] * offset[2];
 		const float cw = proj_[11] * v[2];
-		if (cw < 0.5f)
+		if (cw < 0.5f || -v[2] <= 1.0f || -v[2] >= farEnd)
 			continue;
 		// To the PSP screen, then to this render target.
 		const float sx = (proj_[0] * v[0] + proj_[8] * v[2]) / cw * vpXScale_ + vpXCenter_ - offsetX_;
@@ -1793,6 +1795,12 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 		const float radius = std::max(0.7f, size * proj_[0] * std::fabs(vpXScale_) / cw);
 		if (sx < -radius || sy < -radius || sx > vfb->width + radius || sy > vfb->height + radius)
 			continue;
+		// Last, as it is only worth asking about those in view.
+		if (snow) {
+			const float position[3] = { camera[0] + offset[0], camera[1] + offset[1], camera[2] + offset[2] };
+			if (Sheltered(position))
+				continue;
+		}
 		const float x = sx / vfb->width * 2.0f - 1.0f, y = sy / vfb->height * 2.0f - 1.0f;
 		const float rx = radius / vfb->width * 2.0f, ry = radius / vfb->height * 2.0f;
 		static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
@@ -1804,19 +1812,24 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	if (quads.empty())
 		return false;
 
-	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
-	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
+	// The blur, when it ran, has just taken both copies. The color is only read for the dust, and copying
+	// a whole picture costs a good deal on a phone.
+	if (!copied) {
+		if (!snow)
+			draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
+		draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
+	}
 	const float regionW = std::min((float)w, vfb->width * scale);
 	const float regionH = std::min((float)h, vfb->height * scale);
 	DustUB ub{};
 	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
 	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
 	ub.color[0] = 1.0f; ub.color[1] = 0.94f; ub.color[2] = 0.78f; ub.color[3] = 1.0f;
-	ub.range[0] = 10.0f; ub.range[1] = 14.0f;
+	ub.range[0] = 10.0f; ub.range[1] = farEnd;
 	ub.range[2] = 0.3f; ub.range[3] = 0.55f;
 	if (snow) {
 		ub.color[0] = 0.94f; ub.color[1] = 0.96f; ub.color[2] = 1.0f; ub.color[3] = 1.0f;
-		ub.range[0] = 13.0f; ub.range[1] = 18.0f;
+		ub.range[0] = 13.0f; ub.range[1] = farEnd;
 		ub.range[2] = 1.0f; ub.range[3] = 1.0f;
 	}
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;

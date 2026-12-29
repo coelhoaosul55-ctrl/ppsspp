@@ -79,7 +79,7 @@ private:
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
 	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
-	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied);
 	void RememberViewport();
 	// Is the level still on screen? The last one stays chosen after going back to the menus.
 	bool LevelInView() const;
