@@ -63,6 +63,12 @@ private:
 	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
 	bool ActiveMapIs(const char *suffix) const;
 	// Consecutive live caster vertices that share a cut-out texture, or none.
+	// Vertices of one of the live shadow maps drawn in one go.
+	struct CasterRange {
+		size_t first, end;
+		GLRTexture *texture;
+		float alphaRef;
+	};
 	struct CasterBatch {
 		size_t first;  // In vertices.
 		GLRTexture *texture;
@@ -142,7 +148,7 @@ private:
 	bool OnScreen(const float *position) const;
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	// Kept between frames so that their memory is reused.
-	std::vector<float> frameCasters_, nearCasters_, solid_, scratch_;
+	std::vector<float> frameCasters_, nearCasters_, wideCasters_, solid_, scratch_;
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
 	float modelMatrix_[16]{};

@@ -1790,7 +1790,8 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
 	const float *v = gstate.viewMatrix;
-	const float alphaRef = texture && uvs ? std::max(0.1f, gstate.getAlphaTestRef() / 255.0f) : 0.0f;
+	// Some games leave the alpha test on for everything. Only textures with holes in them need it here.
+	const float alphaRef = texture && uvs && !gstate_c.textureSolidAlpha ? std::max(0.1f, gstate.getAlphaTestRef() / 255.0f) : 0.0f;
 	if (!alphaRef)
 		texture = nullptr;
 	const size_t start = casters_.size() / 5;
@@ -1922,31 +1923,61 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	float light[2][16];
 	float depths[2];
 	const size_t total = casters.size() / 5;
-	// The sharp map only needs what reaches into its box: keep that apart.
-	// Written through a pointer, into a buffer that only ever grows.
-	if (nearCasters_.size() < casters.size())
+	// Each map gets only what it needs: the sharp one what reaches into its box, the wide one what
+	// reaches out of it, since ground inside that box is shaded from the sharp map. Both are gathered
+	// by texture, so that what can be drawn in one go is.
+	std::vector<size_t> order(batches.size());
+	for (size_t b = 0; b < order.size(); b++)
+		order[b] = b;
+	std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		if (batches[a].texture != batches[b].texture)
+			return std::less<GLRTexture *>()(batches[a].texture, batches[b].texture);
+		return batches[a].alphaRef < batches[b].alphaRef;
+	});
+	// Written through pointers, into buffers that only ever grow.
+	if (nearCasters_.size() < casters.size()) {
 		nearCasters_.resize(casters.size());
-	float *out = nearCasters_.data();
-	std::vector<size_t> nearFirst(batches.size() + 1);
+		wideCasters_.resize(casters.size());
+	}
+	float *nearOut = nearCasters_.data(), *wideOut = wideCasters_.data();
+	std::vector<CasterRange> ranges[2];
 	{
 		const float center[3] = { 0.0f, 0.0f, -areas[0] * 0.4f };
 		const float cx = Dot(center, right), cy = Dot(center, lightUp), half = areas[0] * 0.5f;
-		for (size_t b = 0; b < batches.size(); b++) {
-			nearFirst[b] = (size_t)(out - nearCasters_.data()) / 5;
+		// Short of the edge by more than the filtering reaches.
+		const float inner = half - areas[0] * 0.025f;
+		auto close = [&](int m, size_t from, const CasterBatch &batch) {
+			const float *base = m == 0 ? nearCasters_.data() : wideCasters_.data();
+			const size_t end = (size_t)((m == 0 ? nearOut : wideOut) - base) / 5;
+			if (end == from)
+				return;
+			if (!ranges[m].empty() && ranges[m].back().texture == batch.texture && ranges[m].back().alphaRef == batch.alphaRef)
+				ranges[m].back().end = end;
+			else
+				ranges[m].push_back({ from, end, batch.texture, batch.alphaRef });
+		};
+		for (size_t b : order) {
+			const size_t nearFrom = (size_t)(nearOut - nearCasters_.data()) / 5;
+			const size_t wideFrom = (size_t)(wideOut - wideCasters_.data()) / 5;
 			const size_t end = b + 1 < batches.size() ? batches[b + 1].first : total;
 			for (size_t first = batches[b].first; first + 3 <= end; first += 3) {
 				const float *t = &casters[first * 5];
 				const float x0 = Dot(t, right), x1 = Dot(t + 5, right), x2 = Dot(t + 10, right);
-				if (std::max({ x0, x1, x2 }) < cx - half || std::min({ x0, x1, x2 }) > cx + half)
-					continue;
 				const float y0 = Dot(t, lightUp), y1 = Dot(t + 5, lightUp), y2 = Dot(t + 10, lightUp);
-				if (std::max({ y0, y1, y2 }) < cy - half || std::min({ y0, y1, y2 }) > cy + half)
-					continue;
-				memcpy(out, t, 15 * sizeof(float));
-				out += 15;
+				const float minX = std::min({ x0, x1, x2 }) - cx, maxX = std::max({ x0, x1, x2 }) - cx;
+				const float minY = std::min({ y0, y1, y2 }) - cy, maxY = std::max({ y0, y1, y2 }) - cy;
+				if (maxX >= -half && minX <= half && maxY >= -half && minY <= half) {
+					memcpy(nearOut, t, 15 * sizeof(float));
+					nearOut += 15;
+				}
+				if (minX < -inner || maxX > inner || minY < -inner || maxY > inner) {
+					memcpy(wideOut, t, 15 * sizeof(float));
+					wideOut += 15;
+				}
 			}
+			close(0, nearFrom, batches[b]);
+			close(1, wideFrom, batches[b]);
 		}
-		nearFirst[batches.size()] = (size_t)(out - nearCasters_.data()) / 5;
 	}
 	for (int m = 0; m < 2; m++) {
 		const float center[3] = { 0.0f, 0.0f, -areas[m] * 0.4f };
@@ -1967,16 +1998,14 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 		draw->SetScissorRect(0, 0, sizes[m], sizes[m]);
 		EraseShadowMap(draw);
 		draw->BindPipeline(caster_);
-		for (size_t b = 0; b < batches.size(); b++) {
-			const size_t begin = m == 0 ? nearFirst[b] : batches[b].first;
-			const size_t end = m == 0 ? nearFirst[b + 1] : (b + 1 < batches.size() ? batches[b + 1].first : total);
-			if (begin >= end)
-				continue;
-			const std::vector<float> &source = m == 0 ? nearCasters_ : casters;
-			ub.alphaTest[0] = batches[b].alphaRef;
-			if (batches[b].texture) {
+		for (size_t b = 0; b < ranges[m].size(); b++) {
+			const size_t begin = ranges[m][b].first;
+			const size_t end = ranges[m][b].end;
+			const std::vector<float> &source = m == 0 ? nearCasters_ : wideCasters_;
+			ub.alphaTest[0] = ranges[m][b].alphaRef;
+			if (ranges[m][b].texture) {
 				// The game's own texture, so leaves and fences shade in their shape.
-				render->BindTexture(0, batches[b].texture);
+				render->BindTexture(0, ranges[m][b].texture);
 				render->SetTextureSampler(0, GL_REPEAT, GL_REPEAT, GL_LINEAR, GL_LINEAR, 0.0f);
 			}
 			draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
