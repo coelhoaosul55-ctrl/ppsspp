@@ -106,7 +106,8 @@ private:
 	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float bank_ = 0.0f;  // The view's roll now, in radians.
 	float rollFocus_[3]{};
-	double rollTime_ = 0.0;
+	double rollTime_ = 0.0, focusTime_ = 0.0;
+	float strafe_ = 0.0f;  // The player's sideways speed, smoothed.
 	bool onFoot_ = false;
 	// Is the level still on screen? The last one stays chosen after going back to the menus.
 	bool LevelInView() const;

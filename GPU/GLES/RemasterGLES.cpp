@@ -30,6 +30,7 @@
 #include "Common/StringUtils.h"
 #include "Common/TimeUtil.h"
 #include "Core/Config.h"
+#include "Core/CoreTiming.h"
 #include "Core/ELF/ParamSFO.h"
 #include "Core/FileSystems/MetaFileSystem.h"
 #include "Common/System/OSD.h"
@@ -1697,14 +1698,16 @@ bool RemasterGLES::ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *
 }
 
 // On foot the camera follows close behind the player, whose parts sit in the middle of the view. How fast
-// that spot moves sideways is how fast the player strafes; turning around it does not count.
+// they move across it is how fast the player strafes; turning the camera around them does not count.
 void RemasterGLES::UpdateRoll() {
-	const double now = time_now_d();
+	// The game's clock: frames do not reach the screen evenly, but the game moves evenly between them.
+	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
 	const float dt = (float)std::max(0.0, std::min(now - rollTime_, 0.1));
 	rollTime_ = now;
 
-	float depth = 0.0f;
-	int parts = 0;
+	std::vector<const float *> parts;
+	const float *closest = nullptr;
+	float closestDepth = 1000.0f;
 	bool vehicle = false;
 	if (LevelInView() && !ActiveMapIs("sp")) {
 		for (const Piece &piece : pieces_) {
@@ -1715,35 +1718,53 @@ void RemasterGLES::UpdateRoll() {
 				// Something big right ahead: riding it, or too close to tell.
 				vehicle = vehicle || (std::fabs(camera[0]) < 2.0f && camera[2] < -2.0f && camera[2] > -12.0f);
 			} else if (std::fabs(camera[0]) < 0.8f && camera[1] > -2.2f && camera[1] < 0.8f && camera[2] < -2.0f && camera[2] > -8.5f) {
-				depth -= camera[2];
-				parts++;
+				parts.push_back(piece.center);
+				if (-camera[2] < closestDepth) {
+					closestDepth = -camera[2];
+					closest = piece.center;
+				}
 			}
 		}
 	}
 
-	float target = 0.0f;
-	if (parts > 0 && !vehicle) {
-		depth /= (float)parts;
-		float focus[3];
-		for (int i = 0; i < 3; i++)
-			focus[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * depth;
-		if (onFoot_ && dt > 0.001f) {
-			float speed = 0.0f;
-			for (int i = 0; i < 3; i++)
-				speed += (focus[i] - rollFocus_[i]) * view_[i * 3];
-			speed /= dt;
-			// Faster than anyone runs is a respawn or a cut.
-			if (std::fabs(speed) < 25.0f) {
-				const float share = std::max(0.0f, std::min((std::fabs(speed) - ROLL_FROM_SPEED) / (ROLL_FULL_SPEED - ROLL_FROM_SPEED), 1.0f));
-				target = (speed < 0.0f ? -share : share) * ROLL_DEGREES * 3.14159265f / 180.0f;
+	if (closest && !vehicle) {
+		// Whoever else is in the middle of the view stands farther off: keep to what is around the closest part.
+		float focus[3]{};
+		int count = 0;
+		for (const float *center : parts) {
+			const float apart[3] = { center[0] - closest[0], center[1] - closest[1], center[2] - closest[2] };
+			if (Dot(apart, apart) < 1.5f * 1.5f) {
+				for (int k = 0; k < 3; k++)
+					focus[k] += center[k];
+				count++;
 			}
 		}
+		for (int k = 0; k < 3; k++)
+			focus[k] /= (float)count;
+		const float since = (float)(now - focusTime_);
+		if (onFoot_ && since > 0.001f && since < 0.25f) {
+			float speed = 0.0f;
+			for (int k = 0; k < 3; k++)
+				speed += (focus[k] - rollFocus_[k]) * view_[k * 3];
+			speed /= since;
+			// Faster than anyone runs is someone else taking the player's place, or a respawn.
+			if (std::fabs(speed) < 15.0f)
+				strafe_ += (speed - strafe_) * (1.0f - expf(-since * 8.0f));
+		} else {
+			strafe_ = 0.0f;
+		}
 		memcpy(rollFocus_, focus, sizeof(rollFocus_));
+		focusTime_ = now;
 		onFoot_ = true;
-	} else {
+	} else if (vehicle || now - focusTime_ > 0.25) {
+		// The player goes unseen for a frame now and then: that alone does not level the view.
 		onFoot_ = false;
+		strafe_ = 0.0f;
 	}
-	bank_ += (target - bank_) * (1.0f - expf(-dt * 6.0f));
+
+	const float share = std::max(0.0f, std::min((std::fabs(strafe_) - ROLL_FROM_SPEED) / (ROLL_FULL_SPEED - ROLL_FROM_SPEED), 1.0f));
+	const float target = (strafe_ < 0.0f ? -share : share) * ROLL_DEGREES * 3.14159265f / 180.0f;
+	bank_ += (target - bank_) * (1.0f - expf(-dt * 5.0f));
 }
 
 bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
