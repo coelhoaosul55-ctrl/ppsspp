@@ -64,6 +64,10 @@ DrawEngineGLES::~DrawEngineGLES() {
 	DestroyDeviceObjects();
 }
 
+Draw::Framebuffer *DrawEngineGLES::RemasterTransition() {
+	return remaster_.Transition(draw_, framebufferManager_);
+}
+
 void DrawEngineGLES::DeviceLost() {
 	remaster_.DeviceLost();
 	DestroyDeviceObjects();

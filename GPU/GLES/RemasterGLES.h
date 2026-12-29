@@ -46,6 +46,8 @@ public:
 	void DeviceLost();
 	// Character and vehicle shadows need this draw's vertices decoded in normal memory.
 	bool WantsCaster() const;
+	// The picture to show instead of the game's while a scene change is wiped, or null.
+	Draw::Framebuffer *Transition(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	// Takes the triangles of a model that is being drawn. positions points at the first vertex's position.
 	// uvs and texture are only given for cut-out draws, and may be null.
 	void AddCaster(GEPrimitiveType prim, const u8 *positions, const u8 *uvs, int stride, const u16 *indices, int count, GLRTexture *texture);
@@ -88,6 +90,18 @@ private:
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
 	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied);
 	void RememberViewport();
+	bool PrepareWipe(Draw::DrawContext *draw, int w, int h);
+	Draw::Pipeline *wipe_ = nullptr;
+	Draw::Framebuffer *held_ = nullptr;  // The last picture of the scene being left.
+	Draw::Framebuffer *out_ = nullptr;
+	int wipeWidth_ = 0, wipeHeight_ = 0;
+	float wipeAt_ = 1.0f;  // How far the wipe is, 1 when there is none.
+	double wipeTime_ = 0.0;
+	int wipeStyle_ = 0, wipeWay_ = 0;
+	bool sceneDrawn_ = false, wasScene_ = false;
+	u32 shownAddress_ = 0;  // The game buffer shown last.
+	int shownMap_ = -1;
+	float shownCamera_[3]{};
 	void UpdateRoll();
 	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float bank_ = 0.0f;  // The view's roll now, in radians.

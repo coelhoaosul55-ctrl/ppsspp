@@ -208,6 +208,20 @@ void GPU_GLES::DeviceRestore(Draw::DrawContext *draw) {
 	fragmentTestCache_.DeviceRestore(draw_);
 }
 
+void GPU_GLES::PrepareCopyDisplayToOutput(const DisplayLayoutConfig &config) {
+	drawEngine_.FlushQueuedDepth();
+	drawEngine_.Flush();
+	// A remaster scene wipe is shown in place of the game's picture, without touching the game's buffer.
+	Draw::Framebuffer *wiped = drawEngine_.RemasterTransition();
+	VirtualFramebuffer *vfb = wiped ? framebufferManagerGL_->GetDisplayVFB() : nullptr;
+	Draw::Framebuffer *original = vfb ? vfb->fbo : nullptr;
+	if (vfb)
+		vfb->fbo = wiped;
+	GPUCommonHW::PrepareCopyDisplayToOutput(config);
+	if (vfb)
+		vfb->fbo = original;
+}
+
 void GPU_GLES::BeginHostFrame(const DisplayLayoutConfig &config) {
 	GPUCommonHW::BeginHostFrame(config);
 	drawEngine_.BeginFrame();

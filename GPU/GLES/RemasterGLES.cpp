@@ -86,6 +86,10 @@ constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 constexpr float ROLL_DEGREES = 1.5f;
 constexpr float ROLL_FROM_SPEED = 0.6f;
 constexpr float ROLL_FULL_SPEED = 3.5f;
+// One scene wipes away into the next, from loading to battle and back, and on respawn.
+constexpr float WIPE_SECONDS = 0.7f;
+constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
+constexpr float CUT_DISTANCE = 25.0f;   // A camera that moves this far in one frame was put somewhere else.
 
 struct CasterUB {
 	float light[16];
@@ -218,6 +222,47 @@ const UniformBufferDesc rollUBDesc{ sizeof(RollUB), {
 	{ "u_region", -1, 0, UniformType::FLOAT4, offsetof(RollUB, region) },
 	{ "u_turn", -1, 1, UniformType::FLOAT4, offsetof(RollUB, turn) },
 	{ "u_size", -1, 2, UniformType::FLOAT4, offsetof(RollUB, size) },
+} };
+
+// The old picture, wiped away to show the new one. Uses the vertex shader of the roll.
+const char *const wipeFsSource = R"(
+uniform sampler2D s_old;
+uniform sampler2D s_new;
+uniform vec4 u_region, u_how, u_edge;  // u_how: progress, style, direction.
+in vec2 v_at;
+out vec4 fragColor;
+void main() {
+  vec2 uv = v_at * u_region.xy;
+  vec2 p = v_at - 0.5;
+  float where;
+  if (u_how.y < 0.5) {
+    // A straight edge: sideways, up or down, or across a diagonal.
+    where = dot(p, u_how.zw) / (abs(u_how.z) + abs(u_how.w)) + 0.5;
+  } else if (u_how.y < 1.5) {
+    // A clock hand, from twelve o'clock, either way round.
+    where = fract(atan(p.x * 480.0 * u_how.z, -p.y * 272.0) / 6.2831853);
+  } else {
+    // A circle that opens from the middle or closes on it.
+    where = length(p * vec2(480.0, 272.0)) / length(vec2(240.0, 136.0));
+    if (u_how.z < 0.0) where = 1.0 - where;
+  }
+  float soft = u_edge.x;
+  float edge = u_how.x * (1.0 + 2.0 * soft) - soft;
+  float shown = 1.0 - smoothstep(edge - soft, edge + soft, where);
+  fragColor = mix(texture(s_old, uv), texture(s_new, uv), shown);
+}
+)";
+
+struct WipeUB {
+	float region[4];
+	float how[4];
+	float edge[4];
+};
+
+const UniformBufferDesc wipeUBDesc{ sizeof(WipeUB), {
+	{ "u_region", -1, 0, UniformType::FLOAT4, offsetof(WipeUB, region) },
+	{ "u_how", -1, 1, UniformType::FLOAT4, offsetof(WipeUB, how) },
+	{ "u_edge", -1, 2, UniformType::FLOAT4, offsetof(WipeUB, edge) },
 } };
 
 const char *const groundVsSource = R"(
@@ -543,6 +588,13 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 		PipelineDesc rollDesc{ Primitive::TRIANGLE_LIST, { rollVs, rollFs }, blurLayout, noDepth, colorOnly, raster, &rollUBDesc, rollSamplers };
 		roll_ = draw->CreateGraphicsPipeline(rollDesc, "remaster_roll");
 		colorOnly->Release();
+		ShaderModule *wipeFs = compile(ShaderStage::Fragment, wipeFsSource, "remaster_wipe_fs");
+		if (wipeFs) {
+			static const SamplerDef wipeSamplers[] = { { 0, "s_old" }, { 1, "s_new" } };
+			PipelineDesc wipeDesc{ Primitive::TRIANGLE_LIST, { rollVs, wipeFs }, blurLayout, noDepth, blend, raster, &wipeUBDesc, wipeSamplers };
+			wipe_ = draw->CreateGraphicsPipeline(wipeDesc, "remaster_wipe");
+			wipeFs->Release();
+		}
 		rollVs->Release();
 		rollFs->Release();
 	}
@@ -588,7 +640,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	depthWrite->Release();
 	noDepth->Release();
 	raster->Release();
-	return caster_ && erase_ && blur_ && ground_ && dust_ && roll_ && nearest_ && repeat_ && linear_;
+	return caster_ && erase_ && blur_ && ground_ && dust_ && roll_ && wipe_ && nearest_ && repeat_ && linear_;
 }
 
 void RemasterGLES::DeviceLost() {
@@ -599,6 +651,11 @@ void RemasterGLES::DeviceLost() {
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
 	if (dust_) { dust_->Release(); dust_ = nullptr; }
 	if (roll_) { roll_->Release(); roll_ = nullptr; }
+	if (wipe_) { wipe_->Release(); wipe_ = nullptr; }
+	if (held_) { held_->Release(); held_ = nullptr; }
+	if (out_) { out_->Release(); out_ = nullptr; }
+	wipeAt_ = 1.0f;
+	shownAddress_ = 0;
 	if (linear_) { linear_->Release(); linear_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
@@ -749,6 +806,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			if (!generic_) {
 				UpdateRoll();
 				ApplyRoll(draw, fbman);
+				sceneDrawn_ = LevelInView();
 			}
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
@@ -1732,6 +1790,127 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	fbman->RebindFramebuffer("after remaster roll");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
 	return true;
+}
+
+// Called as a frame is about to be shown. Returns the picture to show in its place while one scene
+// wipes away into the next, or null. The game's own buffers are left as they are.
+Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	if (!g_Config.bRemaster || generic_ || maps_.empty() || failed_)
+		return nullptr;
+	VirtualFramebuffer *vfb = fbman->GetDisplayVFB();
+	if (!vfb || !vfb->fbo || vfb->width < 400)
+		return nullptr;
+	int w, h;
+	draw->GetFramebufferDimensions(vfb->fbo, &w, &h);
+	const double now = time_now_d();
+
+	// The same buffer again is the same game frame again.
+	if (vfb->fb_address != shownAddress_) {
+		const bool scene = sceneDrawn_;
+		sceneDrawn_ = false;
+		float camera[3]{};
+		float moved = 0.0f;
+		if (scene) {
+			for (int i = 0; i < 3; i++)
+				camera[i] = -Dot(&view_[i * 3], &view_[9]);
+			const float step[3] = { camera[0] - shownCamera_[0], camera[1] - shownCamera_[1], camera[2] - shownCamera_[2] };
+			moved = sqrtf(Dot(step, step));
+		}
+		// Into or out of battle, to another of its maps, or the camera put somewhere else.
+		const bool changed = scene != wasScene_ || (scene && (moved > CUT_DISTANCE || activeMap_ != shownMap_));
+		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
+			// The buffer shown until now still holds the old scene.
+			VirtualFramebuffer *old = nullptr;
+			for (VirtualFramebuffer *other : fbman->Framebuffers()) {
+				if (other->fb_address == shownAddress_ && other->fbo && other->renderWidth == vfb->renderWidth && other->renderHeight == vfb->renderHeight)
+					old = other;
+			}
+			int oldW = 0, oldH = 0;
+			if (old)
+				draw->GetFramebufferDimensions(old->fbo, &oldW, &oldH);
+			if (old && oldW == w && oldH == h && PrepareWipe(draw, w, h)) {
+				draw->BlitFramebuffer(old->fbo, 0, 0, w, h, held_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_hold");
+				const uint32_t random = (uint32_t)(int64_t)(now * 1000000.0) * 2654435761u;
+				wipeStyle_ = (random >> 8) % 4;  // Sideways or vertical, diagonal, clock, circle.
+				wipeWay_ = (random >> 16) % 4;
+				wipeAt_ = 0.0f;
+				wipeTime_ = now;
+			}
+		}
+		shownAddress_ = vfb->fb_address;
+		wasScene_ = scene;
+		if (scene) {
+			memcpy(shownCamera_, camera, sizeof(shownCamera_));
+			shownMap_ = activeMap_;
+		}
+	}
+
+	if (wipeAt_ >= 1.0f)
+		return nullptr;
+	// The frames around a load take long. Do not let one of them swallow the wipe.
+	wipeAt_ += (float)std::max(0.0, std::min(now - wipeTime_, 1.0 / 30.0)) / WIPE_SECONDS;
+	wipeTime_ = now;
+	if (wipeAt_ >= 1.0f || !PrepareWipe(draw, w, h))
+		return nullptr;
+
+	const float scale = (float)vfb->renderWidth / (float)vfb->bufferWidth;
+	WipeUB ub{};
+	ub.region[0] = std::min((float)w, vfb->width * scale) / w;
+	ub.region[1] = std::min((float)h, vfb->height * scale) / h;
+	static const float straight[4][2] = { { 1.0f, 0.0f }, { -1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f } };
+	static const float across[4][2] = { { 1.0f, 1.0f }, { -1.0f, 1.0f }, { 1.0f, -1.0f }, { -1.0f, -1.0f } };
+	ub.how[0] = wipeAt_;
+	ub.how[1] = wipeStyle_ < 2 ? 0.0f : (float)(wipeStyle_ - 1);
+	if (wipeStyle_ < 2) {
+		const float *way = wipeStyle_ == 0 ? straight[wipeWay_] : across[wipeWay_];
+		ub.how[2] = way[0];
+		ub.how[3] = way[1];
+	} else {
+		ub.how[2] = (wipeWay_ & 1) ? -1.0f : 1.0f;
+	}
+	ub.edge[0] = WIPE_SOFTNESS;
+
+	static const float triangle[] = {
+		-1.0f, -1.0f, 0.0f, 0.0f,
+		 3.0f, -1.0f, 2.0f, 0.0f,
+		-1.0f,  3.0f, 0.0f, 2.0f,
+	};
+	draw->BindFramebufferAsRenderTarget(out_, { RPAction::CLEAR, RPAction::DONT_CARE, RPAction::DONT_CARE }, "remaster_wipe");
+	draw->SetViewport({ 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f });
+	draw->SetScissorRect(0, 0, w, h);
+	draw->BindPipeline(wipe_);
+	draw->BindFramebufferAsTexture(held_, 0, Aspect::COLOR_BIT, 0);
+	draw->BindFramebufferAsTexture(vfb->fbo, 1, Aspect::COLOR_BIT, 0);
+	SamplerState *samplers[2] = { nearest_, nearest_ };
+	draw->BindSamplerStates(0, 2, samplers);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->DrawUP(triangle, 3);
+
+	draw->BindTexture(0, nullptr);
+	draw->BindTexture(1, nullptr);
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return out_;
+}
+
+// Color buffers for the old picture and for the mix.
+bool RemasterGLES::PrepareWipe(Draw::DrawContext *draw, int w, int h) {
+	if (!wipe_ && !CreateObjects(draw)) {
+		failed_ = true;
+		return false;
+	}
+	if (w != wipeWidth_ || h != wipeHeight_ || !held_ || !out_) {
+		if (held_) held_->Release();
+		if (out_) out_->Release();
+		held_ = draw->CreateFramebuffer({ w, h, 1, 1, 0, false, "remaster_held" });
+		out_ = draw->CreateFramebuffer({ w, h, 1, 1, 0, false, "remaster_wiped" });
+		wipeWidth_ = w;
+		wipeHeight_ = h;
+		// Any wipe under way lost its old picture.
+		wipeAt_ = 1.0f;
+	}
+	return held_ && out_;
 }
 
 bool RemasterGLES::PrepareCopy(Draw::DrawContext *draw, VirtualFramebuffer *vfb, int *w, int *h, float *scale) {

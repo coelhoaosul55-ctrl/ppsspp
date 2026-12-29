@@ -46,6 +46,7 @@ public:
 
 	void BeginHostFrame(const DisplayLayoutConfig &config) override;
 	void EndHostFrame() override;
+	void PrepareCopyDisplayToOutput(const DisplayLayoutConfig &config) override;
 
 protected:
 	void FinishDeferred() override;

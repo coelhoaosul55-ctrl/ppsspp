@@ -62,6 +62,7 @@ public:
 	}
 
 	void DeviceLost() override;
+	Draw::Framebuffer *RemasterTransition();
 	void DeviceRestore(Draw::DrawContext *draw) override;
 
 	void BeginFrame() override;
