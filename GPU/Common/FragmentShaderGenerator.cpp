@@ -1116,7 +1116,6 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "      v.rgb = mix(v.rgb, vec3(0.74, 0.58, 0.39) * light, cover * 0.8 * thin);\n");
 			WRITE(p, "    }\n");
 			WRITE(p, "  }\n");
-			WRITE(p, "  vec3 unshaded = v.rgb;\n");
 			// Grass and leaves arrive already lit by the vertex shader.
 			WRITE(p, "  if (u_remExtra.w > 0.0) {\n");
 			WRITE(p, "    v.rgb = min(v.rgb * v_remTint, 1.0);\n");
@@ -1160,10 +1159,8 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "    v.rgb *= mix(vec3(1.0), dark, shade * near);\n");
 			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + u_remSun.y * sqrt(clamp(v_remShadow.w, 0.0, 1.0)) * mix(1.0, lit, near) * warm), 1.0);\n");
 			WRITE(p, "  }\n");
-			// Lights go on after the sun: they wash out the shadow they fall in, then brighten.
+			// Lights go on after the sun, and brighten what is there: shadows stay as they are.
 			WRITE(p, "  if (u_remExtra.y > 0.0) {\n");
-			WRITE(p, "    float reach = clamp(2.0 * max(glow.r, max(glow.g, glow.b)), 0.0, 1.0);\n");
-			WRITE(p, "    v.rgb = mix(v.rgb, max(v.rgb, unshaded), reach);\n");
 			WRITE(p, "    v.rgb = min(v.rgb * (1.0 + 1.5 * glow) + 0.08 * glow, 1.0);\n");
 			WRITE(p, "  }\n");
 		}

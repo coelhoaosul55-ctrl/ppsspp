@@ -54,13 +54,13 @@ constexpr int MODEL_SHADOW_SLOT = 6;
 constexpr int NOISE_SLOT = 5;
 // The model shadow map covers a square this wide (world units) in front of the camera.
 constexpr float MODEL_SHADOW_AREA = 120.0f;
-constexpr int MODEL_SHADOW_SIZE = 1536;
+constexpr int MODEL_SHADOW_SIZE = 1280;
 constexpr size_t MAX_CASTER_FLOATS = 90000 * 5;
 // Shadows from what the game draws, in the game's units: a sharp box near the camera and a wider one beyond.
 constexpr float LIVE_AREA = 120.0f;
 constexpr float LIVE_FAR_AREA = 360.0f;
-constexpr int LIVE_SHADOW_SIZE = 2048;
-constexpr int LIVE_FAR_SIZE = 1536;
+constexpr int LIVE_SHADOW_SIZE = 1536;
+constexpr int LIVE_FAR_SIZE = 1024;
 constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
@@ -824,7 +824,6 @@ void RemasterGLES::SelectLights() {
 			}
 			light.weight += (match->weight - light.weight) * 0.15f;
 			light.missed = 0;
-			light.seen++;
 			merged.erase(match);
 		} else {
 			// Gone, or off screen: hold on for a couple of frames, as particles skip some, then fade out fast.
@@ -858,6 +857,19 @@ bool RemasterGLES::WantsCaster() const {
 	return (receiver_ == Receiver::MODEL || liveCaster_) && g_Config.bRemaster;
 }
 
+// The span of vertices a draw uses, so that each can be transformed once however many triangles share it.
+static void VertexRange(const u16 *indices, int count, int *lower, int *upper) {
+	*lower = 0;
+	*upper = count - 1;
+	if (!indices)
+		return;
+	*lower = *upper = indices[0];
+	for (int i = 1; i < count; i++) {
+		*lower = std::min(*lower, (int)indices[i]);
+		*upper = std::max(*upper, (int)indices[i]);
+	}
+}
+
 // Which square of ground a position is over, or one of its neighbors.
 static uint64_t FootCell(float x, float z, int dx, int dz) {
 	const uint32_t cellX = (uint32_t)((int)floorf(x / 1.2f) + dx), cellZ = (uint32_t)((int)floorf(z / 1.2f) + dz);
@@ -869,40 +881,57 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		AddLiveCaster(prim, positions, uvs, stride, indices, count, texture);
 		return;
 	}
-	if (prim != GE_PRIM_TRIANGLES && prim != GE_PRIM_TRIANGLE_STRIP)
+	if ((prim != GE_PRIM_TRIANGLES && prim != GE_PRIM_TRIANGLE_STRIP) || count < 3)
 		return;
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
+	int lower, upper;
+	VertexRange(indices, count, &lower, &upper);
+	scratch_.resize((size_t)(upper - lower + 1) * 5);
+	for (int i = lower; i <= upper; i++) {
+		float p[3], camera[3];
+		memcpy(p, positions + (size_t)i * stride, 12);
+		for (int k = 0; k < 3; k++)
+			camera[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k] - view_[9 + k];
+		// Undo the camera: view = R * world + t.
+		float *out = &scratch_[(size_t)(i - lower) * 5];
+		for (int k = 0; k < 3; k++)
+			out[k] = Dot(&view_[k * 3], camera);
+		out[3] = out[4] = 0.0f;
+	}
 	const size_t drawStart = casters_.size();
 	for (int first = 0; first + 3 <= count && casters_.size() < MAX_CASTER_FLOATS; first += strip ? 1 : 3) {
-		for (int corner = 0; corner < 3; corner++) {
-			const int index = indices ? indices[first + corner] : first + corner;
-			float p[3], camera[3];
-			memcpy(p, positions + (size_t)index * stride, 12);
-			for (int k = 0; k < 3; k++)
-				camera[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k] - view_[9 + k];
-			// Undo the camera: view = R * world + t.
-			for (int k = 0; k < 3; k++)
-				casters_.push_back(Dot(&view_[k * 3], camera));
-			casters_.push_back(0.0f);
-			casters_.push_back(0.0f);
-		}
+		const float *corners[3];
+		for (int corner = 0; corner < 3; corner++)
+			corners[corner] = &scratch_[(size_t)((indices ? indices[first + corner] : first + corner) - lower) * 5];
+		// Strips are joined up with empty triangles.
+		if (corners[0] == corners[1] || corners[1] == corners[2] || corners[0] == corners[2])
+			continue;
 		// Some draws leave stray corners far away; one such triangle would shade half the level.
-		const float *t = &casters_[casters_.size() - 15];
+		bool stray = false;
 		for (int corner = 0; corner < 3; corner++) {
-			const float *a = t + corner * 5, *b = t + (corner + 1) % 3 * 5;
+			const float *a = corners[corner], *b = corners[(corner + 1) % 3];
 			const float edge[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
-			if (Dot(edge, edge) > 35.0f * 35.0f) {
-				casters_.resize(casters_.size() - 15);
-				break;
-			}
+			stray = stray || Dot(edge, edge) > 35.0f * 35.0f;
 		}
+		if (stray)
+			continue;
+		const size_t at = casters_.size();
+		casters_.resize(at + 15);
+		for (int corner = 0; corner < 3; corner++)
+			memcpy(&casters_[at + corner * 5], corners[corner], 5 * sizeof(float));
 	}
 	if (casters_.size() > drawStart) {
-		float sum[3]{};
+		float sum[3]{}, lo[3], hi[3];
+		for (int k = 0; k < 3; k++)
+			lo[k] = hi[k] = casters_[drawStart + k];
 		for (size_t i = drawStart; i < casters_.size(); i += 5) {
-			for (int k = 0; k < 3; k++)
-				sum[k] += casters_[i + k];
+			for (int k = 0; k < 3; k++) {
+				const float value = casters_[i + k];
+				sum[k] += value;
+				lo[k] = std::min(lo[k], value);
+				hi[k] = std::max(hi[k], value);
+			}
 		}
 		for (int k = 0; k < 3; k++)
 			modelCenter_[k] = sum[k] * 5.0f / (float)(casters_.size() - drawStart);
@@ -913,29 +942,22 @@ void RemasterGLES::AddCaster(GEPrimitiveType prim, const u8 *positions, const u8
 		piece.end = casters_.size();
 		piece.texture = gstate.getTextureAddress(0);
 		for (int k = 0; k < 3; k++) {
-			float lo = casters_[drawStart + k], hi = lo;
-			for (size_t i = drawStart; i < casters_.size(); i += 5) {
-				lo = std::min(lo, casters_[i + k]);
-				hi = std::max(hi, casters_[i + k]);
-			}
-			if (hi - lo > VEHICLE_WIDTH && hi - lo < 40.0f)
+			if (hi[k] - lo[k] > VEHICLE_WIDTH && hi[k] - lo[k] < 40.0f)
 				piece.large = true;
 		}
 		pieces_.push_back(std::move(piece));
-		// Remember where the wide pieces are: those belong to vehicles.
-		float extent = 0.0f;
-		for (int k = 0; k < 3; k += 2) {
-			float lo = casters_[drawStart + k], hi = lo;
-			for (size_t i = drawStart; i < casters_.size(); i += 5) {
-				lo = std::min(lo, casters_[i + k]);
-				hi = std::max(hi, casters_[i + k]);
-			}
-			extent = std::max(extent, hi - lo);
-		}
+		// Remember where the wide pieces are: those belong to vehicles, which take less dust.
+		const float extent = std::max(hi[0] - lo[0], hi[2] - lo[2]);
 		// Far wider than any vehicle is a draw with stray corners.
-		if (extent > VEHICLE_WIDTH && extent < 40.0f) {
+		if (extent > VEHICLE_WIDTH && extent < 40.0f && SkinKind() == 2) {
+			uint64_t last = 0;
+			bool any = false;
 			for (size_t i = drawStart; i < casters_.size(); i += 5) {
-				wideNext_.insert(FootCell(casters_[i], casters_[i + 2], 0, 0));
+				const uint64_t cell = FootCell(casters_[i], casters_[i + 2], 0, 0);
+				if (!any || cell != last)
+					wideNext_.insert(cell);
+				last = cell;
+				any = true;
 			}
 		}
 	}
@@ -1083,6 +1105,9 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 		taken[j] = true;
 		held.push_back(std::move(old));
 	}
+	// Hand each piece the memory its predecessor used.
+	for (const auto &pair : pairs)
+		pieces_[pair.second].triangles.swap(tracked_[pair.first].triangles);
 	for (Piece &piece : pieces_) {
 		piece.shown = std::min(1.0f, piece.shown + step);
 		piece.triangles.assign(casters.begin() + piece.first, casters.begin() + piece.end);
@@ -1100,14 +1125,10 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	pieces_.clear();
 }
 
-// Outdoors models cast away from the sun. Indoors there is none: the lamp that lights the place most
-// takes its part, or a slant of its own where there is no lamp.
+// Outdoors models cast away from the sun. Indoors a sun high overhead would hide the shadow under the
+// feet, so it comes in at a slant of its own, from the sun's side.
 void RemasterGLES::AimModelShadows(float right[3], float up[3], float sun[3]) {
 	SunAxes(right, up, sun);
-	// The player is a little ahead of the camera.
-	float focus[3];
-	for (int i = 0; i < 3; i++)
-		focus[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * 7.0f;
 	indoors_ = ActiveMapIs("in");
 	if (!indoors_ && LevelInView() && ActiveMapIs("gr")) {
 		if (roofMap_ != maps_[activeMap_].get())
@@ -1125,33 +1146,13 @@ void RemasterGLES::AimModelShadows(float right[3], float up[3], float sun[3]) {
 
 	float target[3] = { sun[0], sun[1], sun[2] };
 	if (indoors_) {
-		const Glow *lamp = nullptr;
-		float best = 0.0f;
-		for (const Glow &light : lights_) {
-			// Only what has been there a while: shots and blasts would swing the shadows around.
-			const float apart[3] = { light.pos[0] - focus[0], light.pos[1] - focus[1], light.pos[2] - focus[2] };
-			const float distance = sqrtf(Dot(apart, apart));
-			if (light.seen < 30 || distance > 30.0f)
-				continue;
-			const float score = light.weight / (4.0f + distance);
-			if (score > best) {
-				best = score;
-				lamp = &light;
-			}
-		}
-		// Across the floor towards the light; up is -Y.
-		float x = lamp ? lamp->pos[0] - focus[0] : sun[0], z = lamp ? lamp->pos[2] - focus[2] : sun[2];
-		const float flat = sqrtf(x * x + z * z);
-		float elevation = lamp ? atan2f(focus[1] + 1.0f - lamp->pos[1], flat) : 0.87f;
-		// Never so low that shadows stretch across the room, nor so high that they hide under the feet.
-		elevation = std::max(0.6f, std::min(elevation, 1.0f));
-		if (flat < 0.001f) {
+		const float elevation = 0.87f;
+		float x = sun[0], z = sun[2];
+		if (x * x + z * z < 0.000001f)
 			x = 1.0f;
-			z = 0.0f;
-		}
-		const float length = std::max(0.001f, sqrtf(x * x + z * z));
+		const float length = sqrtf(x * x + z * z);
 		target[0] = x / length * cosf(elevation);
-		target[1] = -sinf(elevation);
+		target[1] = -sinf(elevation);  // Up is -Y.
 		target[2] = z / length * cosf(elevation);
 	}
 
@@ -1178,17 +1179,24 @@ void RemasterGLES::AimModelShadows(float right[3], float up[3], float sun[3]) {
 void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	modelShadowValid_ = false;
-	std::vector<float> casters;
+	std::vector<float> &casters = frameCasters_;
 	casters.swap(casters_);
+	casters_.clear();
 	feet_.clear();
 	wide_.swap(wideNext_);
 	wideNext_.clear();
 	if (SkinKind() != 0) {
+		// Neighboring corners mostly share a square: only look it up when it changes.
+		uint64_t last = 0;
+		float *lowest = nullptr;
 		for (size_t i = 0; i + 5 <= casters.size(); i += 5) {
 			// Up is -Y.
-			auto found = feet_.emplace(FootCell(casters[i], casters[i + 2], 0, 0), -casters[i + 1]);
-			if (!found.second)
-				found.first->second = std::min(found.first->second, -casters[i + 1]);
+			const uint64_t cell = FootCell(casters[i], casters[i + 2], 0, 0);
+			if (!lowest || cell != last) {
+				lowest = &feet_.emplace(cell, -casters[i + 1]).first->second;
+				last = cell;
+			}
+			*lowest = std::min(*lowest, -casters[i + 1]);
 		}
 	}
 	FadePieces(casters);
@@ -1233,7 +1241,8 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 	draw->BindPipeline(caster_);
 	draw->BindSamplerStates(0, 1, &repeat_);
 	// Everything that is fully there goes in one batch, then each fading piece by itself.
-	std::vector<float> solid;
+	std::vector<float> &solid = solid_;
+	solid.clear();
 	for (const Piece &piece : tracked_) {
 		if (piece.shown >= 1.0f)
 			solid.insert(solid.end(), piece.triangles.begin(), piece.triangles.end());
@@ -1604,7 +1613,7 @@ void RemasterGLES::OnGenericDraw(bool identityView) {
 
 // Each draw may have its own view translation, so the common space is the camera's.
 void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, const u8 *uvs, int stride, const u16 *indices, int count, GLRTexture *texture) {
-	if (prim != GE_PRIM_TRIANGLES && prim != GE_PRIM_TRIANGLE_STRIP)
+	if ((prim != GE_PRIM_TRIANGLES && prim != GE_PRIM_TRIANGLE_STRIP) || count < 3)
 		return;
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
@@ -1613,33 +1622,45 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	if (!alphaRef)
 		texture = nullptr;
 	const size_t start = casters_.size() / 5;
+	if (casters_.size() >= MAX_LIVE_FLOATS)
+		return;
+	int lower, upper;
+	VertexRange(indices, count, &lower, &upper);
+	scratch_.resize((size_t)(upper - lower + 1) * 5);
+	for (int i = lower; i <= upper; i++) {
+		float p[3], world[3];
+		memcpy(p, positions + (size_t)i * stride, 12);
+		for (int k = 0; k < 3; k++)
+			world[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k];
+		float *out = &scratch_[(size_t)(i - lower) * 5];
+		for (int k = 0; k < 3; k++)
+			out[k] = v[k] * world[0] + v[3 + k] * world[1] + v[6 + k] * world[2] + v[9 + k];
+		if (texture)
+			memcpy(out + 3, uvs + (size_t)i * stride, 8);
+		else
+			out[3] = out[4] = 0.0f;
+	}
 	for (int first = 0; first + 3 <= count && casters_.size() < MAX_LIVE_FLOATS; first += strip ? 1 : 3) {
-		float t[15]{};
-		bool nearby = false;
-		for (int corner = 0; corner < 3; corner++) {
-			const int index = indices ? indices[first + corner] : first + corner;
-			float p[3], world[3];
-			memcpy(p, positions + (size_t)index * stride, 12);
-			for (int k = 0; k < 3; k++)
-				world[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k];
-			float *out = &t[corner * 5];
-			for (int k = 0; k < 3; k++)
-				out[k] = v[k] * world[0] + v[3 + k] * world[1] + v[6 + k] * world[2] + v[9 + k];
-			if (texture)
-				memcpy(out + 3, uvs + (size_t)index * stride, 8);
-			// Within reach of the box in front of the camera, and some way around it for what shades into it.
-			nearby = nearby || (std::fabs(out[0]) < LIVE_FAR_AREA && std::fabs(out[1]) < LIVE_FAR_AREA && out[2] < LIVE_FAR_AREA * 0.25f && out[2] > -LIVE_FAR_AREA * 1.25f);
-		}
-		if (!nearby)
+		const float *corners[3];
+		for (int corner = 0; corner < 3; corner++)
+			corners[corner] = &scratch_[(size_t)((indices ? indices[first + corner] : first + corner) - lower) * 5];
+		// Strips are joined up with empty triangles.
+		if (corners[0] == corners[1] || corners[1] == corners[2] || corners[0] == corners[2])
 			continue;
-		bool huge = false;
+		bool nearby = false, huge = false;
 		for (int corner = 0; corner < 3; corner++) {
-			const float *a = t + corner * 5, *b = t + (corner + 1) % 3 * 5;
+			const float *a = corners[corner], *b = corners[(corner + 1) % 3];
+			// Within reach of the box in front of the camera, and some way around it for what shades into it.
+			nearby = nearby || (std::fabs(a[0]) < LIVE_FAR_AREA && std::fabs(a[1]) < LIVE_FAR_AREA && a[2] < LIVE_FAR_AREA * 0.25f && a[2] > -LIVE_FAR_AREA * 1.25f);
 			const float edge[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
 			huge = huge || Dot(edge, edge) > LIVE_AREA * LIVE_AREA * 0.25f;
 		}
-		if (!huge)
-			casters_.insert(casters_.end(), t, t + 15);
+		if (!nearby || huge)
+			continue;
+		const size_t at = casters_.size();
+		casters_.resize(at + 15);
+		for (int corner = 0; corner < 3; corner++)
+			memcpy(&casters_[at + corner * 5], corners[corner], 5 * sizeof(float));
 	}
 	if (casters_.size() / 5 == start)
 		return;
@@ -1651,8 +1672,10 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 // Nothing is carried between frames, so the shadows do not lag behind moving things.
 bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
-	std::vector<float> casters;
+	// Swapped, not copied or freed, so that the memory serves again next frame.
+	std::vector<float> &casters = frameCasters_;
 	casters.swap(casters_);
+	casters_.clear();
 	std::vector<CasterBatch> batches;
 	batches.swap(casterBatches_);
 	gameSunWeight_ = 0;
@@ -1724,6 +1747,32 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	float light[2][16];
 	float depths[2];
 	const size_t total = casters.size() / 5;
+	// The sharp map only needs what reaches into its box: keep that apart.
+	// Written through a pointer, into a buffer that only ever grows.
+	if (nearCasters_.size() < casters.size())
+		nearCasters_.resize(casters.size());
+	float *out = nearCasters_.data();
+	std::vector<size_t> nearFirst(batches.size() + 1);
+	{
+		const float center[3] = { 0.0f, 0.0f, -areas[0] * 0.4f };
+		const float cx = Dot(center, right), cy = Dot(center, lightUp), half = areas[0] * 0.5f;
+		for (size_t b = 0; b < batches.size(); b++) {
+			nearFirst[b] = (size_t)(out - nearCasters_.data()) / 5;
+			const size_t end = b + 1 < batches.size() ? batches[b + 1].first : total;
+			for (size_t first = batches[b].first; first + 3 <= end; first += 3) {
+				const float *t = &casters[first * 5];
+				const float x0 = Dot(t, right), x1 = Dot(t + 5, right), x2 = Dot(t + 10, right);
+				if (std::max({ x0, x1, x2 }) < cx - half || std::min({ x0, x1, x2 }) > cx + half)
+					continue;
+				const float y0 = Dot(t, lightUp), y1 = Dot(t + 5, lightUp), y2 = Dot(t + 10, lightUp);
+				if (std::max({ y0, y1, y2 }) < cy - half || std::min({ y0, y1, y2 }) > cy + half)
+					continue;
+				memcpy(out, t, 15 * sizeof(float));
+				out += 15;
+			}
+		}
+		nearFirst[batches.size()] = (size_t)(out - nearCasters_.data()) / 5;
+	}
 	for (int m = 0; m < 2; m++) {
 		const float center[3] = { 0.0f, 0.0f, -areas[m] * 0.4f };
 		const float half[3] = { areas[m] * 0.5f, areas[m] * 0.5f, areas[m] };
@@ -1744,7 +1793,11 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 		EraseShadowMap(draw);
 		draw->BindPipeline(caster_);
 		for (size_t b = 0; b < batches.size(); b++) {
-			const size_t end = b + 1 < batches.size() ? batches[b + 1].first : total;
+			const size_t begin = m == 0 ? nearFirst[b] : batches[b].first;
+			const size_t end = m == 0 ? nearFirst[b + 1] : (b + 1 < batches.size() ? batches[b + 1].first : total);
+			if (begin >= end)
+				continue;
+			const std::vector<float> &source = m == 0 ? nearCasters_ : casters;
 			ub.alphaTest[0] = batches[b].alphaRef;
 			if (batches[b].texture) {
 				// The game's own texture, so leaves and fences shade in their shape.
@@ -1752,8 +1805,8 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 				render->SetTextureSampler(0, GL_REPEAT, GL_REPEAT, GL_LINEAR, GL_LINEAR, 0.0f);
 			}
 			draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
-			for (size_t first = batches[b].first; first < end; first += 6000)
-				draw->DrawUP(&casters[first * 5], (int)std::min(end - first, (size_t)6000));
+			for (size_t first = begin; first < end; first += 6000)
+				draw->DrawUP(&source[first * 5], (int)std::min(end - first, (size_t)6000));
 		}
 	}
 
@@ -1845,6 +1898,7 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	const float farEnd = snow ? 18.0f : 14.0f;
 	const float box = snow ? SNOW_BOX : DUST_BOX;
 	quads.reserve(count * 30);
+	const float wobble = (float)fmod(time * 0.8, 6.283185307179586);
 	u32 seed = 1;
 	auto next = [&seed]() {
 		seed = seed * 1664525u + 1013904223u;
@@ -1860,9 +1914,9 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 			if (snow)
 				speed = SNOW_PACE * (speed * 0.8f + (k == 1 ? 1.6f : (k == 0 ? 0.9f : 0.0f)));
 			const float phase = next() * 6.2831853f;
-			const float p = start + (float)fmod(time * speed, (double)box) + 0.15f * sinf((float)fmod(time * 0.8, 6.283185307179586) + phase);
-			offset[k] = p - camera[k];
-			offset[k] -= box * floorf(offset[k] / box + 0.5f);
+			// In double until wrapped into the box around the camera.
+			const double from = start + time * speed + 0.15f * sinf(wobble + phase) - camera[k];
+			offset[k] = (float)(from - box * floor(from / box + 0.5));
 		}
 		const float size = (snow ? SNOW_RADIUS : DUST_RADIUS) * (0.5f + next());
 		float v[3];

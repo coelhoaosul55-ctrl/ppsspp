@@ -58,7 +58,6 @@ private:
 		float color[3];
 		float weight;
 		int missed;  // Frames since its effect was last there.
-		int seen;    // Frames it has been there.
 	};
 
 	// Level files are named for the planet plus GR (ground), IN (inside a ship) or SP (space).
@@ -112,7 +111,7 @@ private:
 	float zScale_ = -32767.0f;
 
 	std::vector<Glow> glows_;   // Collected during this frame.
-	// Where model shadows come from: the sun, or a lamp when indoors.
+	// Where model shadows come from: the sun, or a slant of their own indoors.
 	float modelSun_[3]{};
 	double modelSunTime_ = 0.0;
 	bool indoors_ = false;
@@ -136,6 +135,8 @@ private:
 	void FadePieces(const std::vector<float> &casters);
 	bool OnScreen(const float *position) const;
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
+	// Kept between frames so that their memory is reused.
+	std::vector<float> frameCasters_, nearCasters_, solid_, scratch_;
 	Draw::Framebuffer *modelShadow_ = nullptr;
 	Draw::Framebuffer *farShadow_ = nullptr;  // Live shadows only: the wider, softer box.
 	float modelMatrix_[16]{};
