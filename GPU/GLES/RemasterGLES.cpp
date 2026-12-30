@@ -93,9 +93,6 @@ constexpr float ROLL_FULL_SPEED = 3.5f;
 // One scene wipes away into the next, from loading to battle and back, and on respawn.
 constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
-constexpr float CUT_DISTANCE = 25.0f;   // A camera that moves this far in one frame was put somewhere else.
-// How long after the scoreboard closes a jump of the camera still counts as coming back to life.
-constexpr double RESPAWN_SECONDS = 20.0;
 // How dark the game makes what is behind its menus and the scoreboard.
 constexpr int MENU_SHADE_ALPHA = 0x91;
 
@@ -805,16 +802,20 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			uiNow_.push_back(picture);
 	}
 
+	// The pause menu and the scoreboard shown after dying darken the battle first. Only the scoreboard
+	// then draws the teams' emblems, which are otherwise part of the score bar.
+	if (!generic_ && gstate.isModeThrough()) {
+		if (IsMenuShade(verts, stride, vertexCount))
+			shadeDrawn_ = true;
+		else if (IsTeamEmblem(verts, stride, vertexCount))
+			(shadeDrawn_ ? menuDrawn_ : hudDrawn_) = true;
+	}
+
 	// Some games draw their HUD with an ordinary transform and a flat projection instead.
 	if (gstate.isModeThrough() || (generic_ && gstate.projMatrix[11] == 0.0f && !gstate.isDepthTestEnabled())) {
 		// First 2D draw over the finished scene: the HUD starts here.
-		// The scoreboard shown after dying darkens the battle and then draws the teams' emblems. The pause
-		// menu darkens it the same way, but has no emblems.
-		if (shadeDrawn_ && IsTeamEmblem(verts, stride, vertexCount))
-			menuDrawn_ = true;
 		const bool level = !generic_ && LevelInView();
 		if (sceneDraws_ >= (level ? MIN_LEVEL_DRAWS : MIN_SCENE_DRAWS)) {
-			shadeDrawn_ = level && IsMenuShade(verts, stride, vertexCount);
 			// Before the blur, so the shadows soften with what they fall on.
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
@@ -1851,11 +1852,15 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 
 	// The same buffer again is the same game frame again.
 	if (vfb->fb_address != shownAddress_) {
+		// The pause menu changes nothing.
+		const bool paused = shadeDrawn_ && !menuDrawn_;
+		// The score bar is there for as long as one is playing, whether or not the level is on screen.
+		const bool playing = hudDrawn_ && !shadeDrawn_;
 		// Another screen of the menus, or a loading one: most of its pictures are new. Not while the level
-		// is being drawn, where the HUD changes on its own, nor in the pause menu.
+		// is being drawn, where the HUD changes on its own.
 		bool swapped = false;
-		if (!uiNow_.empty() && !(shadeDrawn_ && !menuDrawn_)) {
-			if (!uiShown_.empty() && gpuStats.totals.numFlips - levelFlip_ > 2) {
+		if (!uiNow_.empty() && !paused) {
+			if (!playing && !uiShown_.empty() && gpuStats.totals.numFlips - levelFlip_ > 2) {
 				size_t kept = 0;
 				for (u64 picture : uiNow_)
 					kept += std::find(uiShown_.begin(), uiShown_.end(), picture) != uiShown_.end();
@@ -1867,28 +1872,11 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		// A menu has taken the level's place, without waiting for the level to be given up on.
 		if (swapped)
 			levelFlip_ = gpuStats.totals.numFlips - 100;
-		const bool scene = sceneDrawn_ && !swapped;
-		const bool menu = scene && menuDrawn_;
-		sceneDrawn_ = false;
-		menuDrawn_ = false;
-		shadeDrawn_ = false;
-		float camera[3]{};
-		float moved = 0.0f;
-		if (scene) {
-			for (int i = 0; i < 3; i++)
-				camera[i] = -Dot(&view_[i * 3], &view_[9]);
-			const float step[3] = { camera[0] - shownCamera_[0], camera[1] - shownCamera_[1], camera[2] - shownCamera_[2] };
-			moved = sqrtf(Dot(step, step));
-		}
-		if (wasMenu_ && !menu)
-			respawnUntil_ = now + RESPAWN_SECONDS;
-		// Into or out of battle, to another of its maps, or the scoreboard opening or closing over it. The camera
-		// also jumps when dying, which is not worth a wipe: only the jump to where one comes back is.
-		const bool respawn = scene && moved > CUT_DISTANCE && now < respawnUntil_;
-		const bool changed = swapped || scene != wasScene_ || menu != wasMenu_ || respawn || (scene && activeMap_ != shownMap_);
-		if (respawn)
-			respawnUntil_ = 0.0;
-		wasMenu_ = menu;
+		const bool scene = playing || (sceneDrawn_ && !swapped);
+		const bool menu = menuDrawn_;
+		// Into or out of battle, another screen of the menus, or the scoreboard over the battle. Nothing that
+		// happens while playing: boarding a ship or flying off to another of the level's maps.
+		const bool changed = !paused && (swapped || scene != wasScene_ || menu != wasMenu_);
 		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
 			// The buffer shown until now still holds the old scene.
 			VirtualFramebuffer *old = nullptr;
@@ -1909,11 +1897,14 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 			}
 		}
 		shownAddress_ = vfb->fb_address;
-		wasScene_ = scene;
-		if (scene) {
-			memcpy(shownCamera_, camera, sizeof(shownCamera_));
-			shownMap_ = activeMap_;
+		if (!paused) {
+			wasScene_ = scene;
+			wasMenu_ = menu;
 		}
+		sceneDrawn_ = false;
+		menuDrawn_ = false;
+		hudDrawn_ = false;
+		shadeDrawn_ = false;
 	}
 
 	if (wipeAt_ >= 1.0f)

@@ -101,12 +101,10 @@ private:
 	bool sceneDrawn_ = false, wasScene_ = false;
 	bool shadeDrawn_ = false;  // The battle was darkened in the frame being drawn.
 	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard over the battle.
-	double respawnUntil_ = 0.0;
+	bool hudDrawn_ = false;  // The score bar of someone playing.
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	// The pictures the 2D draws use, in the frame being drawn and in the one shown.
 	std::vector<u64> uiNow_, uiShown_;
-	int shownMap_ = -1;
-	float shownCamera_[3]{};
 	void UpdateRoll();
 	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float bank_ = 0.0f;  // The view's roll now, in radians.
