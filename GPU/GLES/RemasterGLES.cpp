@@ -66,6 +66,10 @@ constexpr float LIVE_FAR_AREA = 360.0f;
 constexpr int LIVE_SHADOW_SIZE = 1536;
 constexpr int LIVE_FAR_SIZE = 1024;
 constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
+// How many triangles may cast before the shadows' reach is drawn in, so that dense places cost about
+// the same as open ones, and how far in it may go.
+constexpr size_t LIVE_BUDGET = 22000;
+constexpr float LIVE_MIN_REACH = 0.45f;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
 constexpr float LIVE_SHADOW = 0.8f;
@@ -2281,14 +2285,18 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	int lower, upper;
 	VertexRange(indices, count, &lower, &upper);
 	scratch_.resize((size_t)(upper - lower + 1) * 5);
-	for (int i = lower; i <= upper; i++) {
-		float p[3], world[3];
-		memcpy(p, positions + (size_t)i * stride, 12);
+	// View times world, once per draw rather than both for every vertex.
+	float m[12];
+	for (int column = 0; column < 4; column++) {
 		for (int k = 0; k < 3; k++)
-			world[k] = w[k] * p[0] + w[3 + k] * p[1] + w[6 + k] * p[2] + w[9 + k];
+			m[column * 3 + k] = v[k] * w[column * 3] + v[3 + k] * w[column * 3 + 1] + v[6 + k] * w[column * 3 + 2] + (column == 3 ? v[9 + k] : 0.0f);
+	}
+	for (int i = lower; i <= upper; i++) {
+		float p[3];
+		memcpy(p, positions + (size_t)i * stride, 12);
 		float *out = &scratch_[(size_t)(i - lower) * 5];
 		for (int k = 0; k < 3; k++)
-			out[k] = v[k] * world[0] + v[3 + k] * world[1] + v[6 + k] * world[2] + v[9 + k];
+			out[k] = m[k] * p[0] + m[3 + k] * p[1] + m[6 + k] * p[2] + m[9 + k];
 		if (texture)
 			memcpy(out + 3, uvs + (size_t)i * stride, 8);
 		else
@@ -2301,7 +2309,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		const uint64_t key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
 		Seen seen;
 		memcpy(seen.p, scratch_.data(), sizeof(seen.p));
-		seenNow_[key] = seen;
+		seenNow_.push_back({ key, seen });
 		// What is small and sits right in front of the camera is the car being driven.
 		float low[3], high[3];
 		memcpy(low, scratch_.data(), sizeof(low));
@@ -2319,6 +2327,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 			}
 		}
 	}
+	const float reach = LIVE_FAR_AREA * reach_;
 	for (int first = 0; first + 3 <= count && casters_.size() < MAX_LIVE_FLOATS; first += strip ? 1 : 3) {
 		const float *corners[3];
 		for (int corner = 0; corner < 3; corner++)
@@ -2330,7 +2339,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		for (int corner = 0; corner < 3; corner++) {
 			const float *a = corners[corner], *b = corners[(corner + 1) % 3];
 			// Within reach of the box in front of the camera, and some way around it for what shades into it.
-			nearby = nearby || (std::fabs(a[0]) < LIVE_FAR_AREA && std::fabs(a[1]) < LIVE_FAR_AREA && a[2] < LIVE_FAR_AREA * 0.25f && a[2] > -LIVE_FAR_AREA * 1.25f);
+			nearby = nearby || (std::fabs(a[0]) < reach && std::fabs(a[1]) < reach && a[2] < reach * 0.25f && a[2] > -reach * 1.25f);
 			const float edge[3] = { a[0] - b[0], a[1] - b[1], a[2] - b[2] };
 			huge = huge || Dot(edge, edge) > LIVE_AREA * LIVE_AREA * 0.25f;
 		}
@@ -2355,10 +2364,16 @@ void RemasterGLES::UpdateDriving() {
 	driveTime_ = now;
 
 	// Where things seen in both frames put the camera. Most of them stand still, so the middle value holds.
-	std::vector<float> moves[3];
+	std::vector<float> *moves = moves_;
+	for (int i = 0; i < 3; i++)
+		moves[i].clear();
+	const auto byKey = [](const std::pair<uint64_t, Seen> &a, const std::pair<uint64_t, Seen> &b) {
+		return a.first < b.first;
+	};
+	std::sort(seenNow_.begin(), seenNow_.end(), byKey);
 	for (const auto &seen : seenNow_) {
-		const auto before = seenBefore_.find(seen.first);
-		if (before == seenBefore_.end())
+		const auto before = std::lower_bound(seenBefore_.begin(), seenBefore_.end(), seen, byKey);
+		if (before == seenBefore_.end() || before->first != seen.first)
 			continue;
 		for (int i = 0; i < 3; i++)
 			moves[i].push_back(Dot(&viewBefore_[i * 3], before->second.p) - Dot(&view_[i * 3], seen.second.p));
@@ -2467,8 +2482,8 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 
 	// Splashes: each lives a moment at one spot of the screen, then shows up at another.
 	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
-	std::vector<float> quads;
-	quads.reserve(SPLASH_COUNT * 30);
+	std::vector<float> &quads = rainQuads_;
+	quads.clear();
 	for (int i = 0; i < SPLASH_COUNT; i++) {
 		const double life = time / SPLASH_SECONDS + i * 0.618034;
 		u32 seed = (u32)i * 2654435761u + (u32)life * 1013904223u;
@@ -2592,8 +2607,9 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	std::vector<float> &casters = frameCasters_;
 	casters.swap(casters_);
 	casters_.clear();
-	std::vector<CasterBatch> batches;
+	std::vector<CasterBatch> &batches = frameBatches_;
 	batches.swap(casterBatches_);
+	casterBatches_.clear();
 	gameSunWeight_ = 0;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (casters.empty() || failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[5] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
@@ -2653,6 +2669,13 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 			sun[i] = flat[i] * cosf(minElevation) + up[i] * sinf(minElevation);
 	}
 
+	// The reach for the next frame. It moves a little at a time, so that the edge is not seen to jump.
+	const size_t cast = casters.size() / 15;
+	if (cast > LIVE_BUDGET)
+		reach_ = std::max(LIVE_MIN_REACH, reach_ - 0.02f);
+	else if (cast < LIVE_BUDGET * 3 / 4)
+		reach_ = std::min(1.0f, reach_ + 0.005f);
+
 	// For the relief of the next frame.
 	memcpy(liveSun_, sun, sizeof(liveSun_));
 
@@ -2680,13 +2703,16 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	// Each map gets only what it needs: the sharp one what reaches into its box, the wide one what
 	// reaches out of it, since ground inside that box is shaded from the sharp map. Both are gathered
 	// by texture, so that what can be drawn in one go is.
-	std::vector<size_t> order(batches.size());
+	std::vector<size_t> &order = casterOrder_;
+	order.resize(batches.size());
 	for (size_t b = 0; b < order.size(); b++)
 		order[b] = b;
-	std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
 		if (batches[a].texture != batches[b].texture)
 			return std::less<GLRTexture *>()(batches[a].texture, batches[b].texture);
-		return batches[a].alphaRef < batches[b].alphaRef;
+		if (batches[a].alphaRef != batches[b].alphaRef)
+			return batches[a].alphaRef < batches[b].alphaRef;
+		return a < b;
 	});
 	// Written through pointers, into buffers that only ever grow.
 	if (nearCasters_.size() < casters.size()) {
@@ -2694,7 +2720,11 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 		wideCasters_.resize(casters.size());
 	}
 	float *nearOut = nearCasters_.data(), *wideOut = wideCasters_.data();
-	std::vector<CasterRange> ranges[2];
+	std::vector<CasterRange> *ranges = casterRanges_;
+	ranges[0].clear();
+	ranges[1].clear();
+	// Smaller than a texel of the wide map, so it would hardly mark it.
+	const float speck = LIVE_FAR_AREA / LIVE_FAR_SIZE;
 	{
 		const float center[3] = { 0.0f, 0.0f, -areas[0] * 0.4f };
 		const float cx = Dot(center, right), cy = Dot(center, lightUp), half = areas[0] * 0.5f;
@@ -2724,7 +2754,7 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 					memcpy(nearOut, t, 15 * sizeof(float));
 					nearOut += 15;
 				}
-				if (minX < -inner || maxX > inner || minY < -inner || maxY > inner) {
+				if ((minX < -inner || maxX > inner || minY < -inner || maxY > inner) && (maxX - minX >= speck || maxY - minY >= speck)) {
 					memcpy(wideOut, t, 15 * sizeof(float));
 					wideOut += 15;
 				}
@@ -2782,8 +2812,8 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	ground.screen[2] = h / scale / vpYScale_; ground.screen[3] = (offsetY_ - vpYCenter_) / vpYScale_;
 	ground.region[0] = regionW / w; ground.region[1] = regionH / h;
 	ground.params[0] = 1.2f / LIVE_SHADOW_SIZE;
-	ground.params[1] = LIVE_FAR_AREA * 0.6f;
-	ground.params[2] = LIVE_FAR_AREA * 0.85f;
+	ground.params[1] = LIVE_FAR_AREA * reach_ * 0.6f;
+	ground.params[2] = LIVE_FAR_AREA * reach_ * 0.85f;
 	ground.params[3] = LIVE_AREA * 0.0015f;
 	memcpy(ground.up, up, sizeof(up));
 	ground.far[0] = 1.0f / LIVE_FAR_SIZE;

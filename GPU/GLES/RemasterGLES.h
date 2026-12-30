@@ -24,7 +24,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <memory>
-#include <unordered_map>
 #include <vector>
 
 #include "Common/GPU/thin3d.h"
@@ -190,7 +189,10 @@ private:
 	// No level files and no Battlefront engine: shadows come from the game's own draws, in camera space.
 	bool generic_ = false;
 	bool liveCaster_ = false;  // The draw being flushed casts a shadow.
-	std::vector<CasterBatch> casterBatches_;
+	std::vector<CasterBatch> casterBatches_, frameBatches_;
+	// Kept from one frame to the next, so as not to reserve memory in every one.
+	std::vector<size_t> casterOrder_;
+	std::vector<CasterRange> casterRanges_[2];
 	float gameSun_[3]{};       // Toward the game's brightest directional light.
 	float liveSun_[3]{ -0.5f, 0.7f, 0.5f };  // The sun the live shadows last used, in camera space.
 	// A driving game: what rain and the hand-held camera need.
@@ -200,7 +202,9 @@ private:
 	struct Seen {
 		float p[3];
 	};
-	std::unordered_map<uint64_t, Seen> seenNow_, seenBefore_;  // Still things, in camera space.
+	std::vector<std::pair<uint64_t, Seen>> seenNow_, seenBefore_;  // Still things, in camera space.
+	std::vector<float> moves_[3], rainQuads_;
+	float reach_ = 1.0f;  // How much of the live shadows' full reach is in use.
 	bool driving_ = false;
 	float viewBefore_[12]{};
 	double travel_[3]{};  // The camera's way through the world, added up.
