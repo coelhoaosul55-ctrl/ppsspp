@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "Common/GPU/thin3d.h"
@@ -192,6 +193,28 @@ private:
 	std::vector<CasterBatch> casterBatches_;
 	float gameSun_[3]{};       // Toward the game's brightest directional light.
 	float liveSun_[3]{ -0.5f, 0.7f, 0.5f };  // The sun the live shadows last used, in camera space.
+	// A driving game: what rain and the hand-held camera need.
+	void UpdateDriving();
+	bool ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	void UpdateHandheld();
+	struct Seen {
+		float p[3];
+	};
+	std::unordered_map<uint64_t, Seen> seenNow_, seenBefore_;  // Still things, in camera space.
+	bool driving_ = false;
+	float viewBefore_[12]{};
+	double travel_[3]{};  // The camera's way through the world, added up.
+	double driveTime_ = 0.0;
+	float speed_ = 0.0f, turn_ = 0.0f;
+	u32 fogSeen_ = 0;
+	float wet_ = -1.0f;  // How much it is raining, 0 to 1. Negative before the first look.
+	float carLow_[3]{}, carHigh_[3]{};
+	float carLowNow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHighNow_[3]{ -1000.0f, -1000.0f, -1000.0f };
+	float worldSun_[3]{};
+	bool haveWorldSun_ = false;
+	float shakeX_ = 0.0f, shakeY_ = 0.0f;  // In PSP pixels.
+	Draw::Pipeline *weather_ = nullptr;
+	Draw::Pipeline *splash_ = nullptr;
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
 	int gameSunWeight_ = 0;    // Its brightness, among the lights seen this frame.
 	bool haveGameSun_ = false;

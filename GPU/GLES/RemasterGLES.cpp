@@ -77,6 +77,16 @@ constexpr int LIVE_RELIEF = 60;
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
+// Rain, in a game whose overcast sky calls for it.
+constexpr int RAIN_COUNT = 1100;
+constexpr float RAIN_BOX = 36.0f;
+constexpr float RAIN_SPEED = 16.0f;    // Units per second.
+constexpr float RAIN_STREAK = 0.035f;  // Seconds of its fall that a streak shows.
+constexpr int SPLASH_COUNT = 220;
+constexpr float SPLASH_SECONDS = 0.3f;
+constexpr float HANDHELD_FULL_SPEED = 40.0f;  // Units per second.
+constexpr float HANDHELD_FULL_TURN = 0.7f;    // Radians per second.
+constexpr float HANDHELD_MARGIN = 0.025f;
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
@@ -215,7 +225,7 @@ out vec4 fragColor;
 void main() {
   vec2 p = (v_at - 0.5) * u_size.xy;
   vec2 q = vec2(u_turn.x * p.x - u_turn.y * p.y, u_turn.y * p.x + u_turn.x * p.y) * u_turn.z;
-  fragColor = texture(s_color, (q / u_size.xy + 0.5) * u_region.xy);
+  fragColor = texture(s_color, ((q + u_size.zw) / u_size.xy + 0.5) * u_region.xy);
 }
 )";
 
@@ -419,6 +429,193 @@ const UniformBufferDesc groundUBDesc{ sizeof(GroundUB), {
 	{ "u_far", -1, 7, UniformType::FLOAT4, offsetof(GroundUB, far) },
 } };
 
+// Rain: a darker day, a wet road and puddles that mirror the picture, blurred and stirred by the drops.
+// Uses the vertex shader of the roll.
+const char *const weatherFsSource = R"(
+uniform highp sampler2D s_depth;
+uniform sampler2D s_color;
+uniform vec4 u_zrow, u_vpz, u_proj, u_screen, u_region, u_up, u_east, u_north, u_at, u_low, u_high, u_sky;
+in vec2 v_at;
+out vec4 fragColor;
+
+vec3 positionAt(vec2 at, float d) {
+  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
+  float z = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
+  float w = u_zrow.z * z + u_zrow.w;
+  vec2 ndc = at * u_screen.xz + u_screen.yw;
+  return vec3((ndc * w - u_proj.zw * z) / u_proj.xy, z);
+}
+
+float hash(vec2 p) {
+  p = fract(p * vec2(0.1031, 0.1030));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.x + p.y) * p.x);
+}
+
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0)), f.x), f.y);
+}
+
+vec3 colorAt(vec2 at) {
+  return texture(s_color, clamp(at, 0.002, 0.998) * u_region.xy).rgb;
+}
+
+void main() {
+  float wet = u_vpz.z, time = u_vpz.w;
+  vec3 color = colorAt(v_at);
+  float d = texture(s_depth, v_at * u_region.xy).r;
+  vec3 pos = positionAt(v_at, d);
+  // The whole day is dimmer and greyer.
+  float grey = dot(color, vec3(0.3, 0.6, 0.1));
+  vec3 dim = mix(color, vec3(grey), 0.2 * wet) * mix(vec3(1.0), vec3(0.72, 0.75, 0.8), wet);
+  fragColor = vec4(dim, 1.0);
+  vec3 face = normalize(cross(dFdx(pos), dFdy(pos)));
+  if (dot(face, pos) > 0.0) face = -face;
+  float height = dot(pos, u_up.xyz);
+  float flatness = smoothstep(0.9, 0.97, dot(face, u_up.xyz)) * (1.0 - smoothstep(35.0, 60.0, -pos.z));
+  // Only what is under the camera is ground, and not the car in front of it.
+  flatness *= smoothstep(0.3, 0.9, -height);
+  if (all(greaterThan(pos, u_low.xyz)) && all(lessThan(pos, u_high.xyz))) flatness = 0.0;
+  if (d * 65536.0 < 2.0 || flatness <= 0.0) return;
+
+  vec2 world = vec2(dot(pos, u_east.xyz), dot(pos, u_north.xyz)) + u_at.xy;
+  float patches = noise(world * 0.35) * 0.7 + noise(world * 1.3) * 0.3;
+  float puddle = smoothstep(0.52, 0.6, patches) * flatness;
+  // Water stands on the road, hardly on grass.
+  puddle *= 1.0 - 0.85 * clamp((color.g - max(color.r, color.b)) * 14.0, 0.0, 1.0);
+  // Wet all over, darker than dry.
+  dim *= 1.0 - 0.22 * flatness * wet;
+
+  // Rings where drops hit the water.
+  vec2 cell = floor(world * 2.2), inside = fract(world * 2.2) - 0.5;
+  float age = fract(time * 1.7 + hash(cell));
+  float ring = (1.0 - smoothstep(0.02, 0.09, abs(length(inside) - age * 0.45))) * (1.0 - age);
+
+  vec3 ray = reflect(normalize(pos), u_up.xyz);
+  vec3 mirrored = u_sky.rgb * 1.1;
+  if (puddle > 0.01) {
+    float reach = 0.4, step = 0.4;
+    for (int i = 0; i < 14; i++) {
+      vec3 p = pos + ray * reach;
+      float w = u_zrow.z * p.z + u_zrow.w;
+      vec2 at = ((u_proj.xy * p.xy + u_proj.zw * p.z) / w - u_screen.yw) / u_screen.xz;
+      if (w <= 0.0 || at.x <= 0.0 || at.x >= 1.0 || at.y <= 0.0 || at.y >= 1.0) break;
+      float there = texture(s_depth, at * u_region.xy).r;
+      float behind = positionAt(at, there).z - p.z;
+      if (behind > 0.0 && behind < step * 2.0 + 0.5) {
+        at.x += ring * 0.004;
+        vec2 px = vec2(1.0 / 480.0, 1.0 / 272.0);
+        mirrored = (colorAt(at) * 2.0 + colorAt(at + vec2(1.0, 2.5) * px) + colorAt(at - vec2(1.0, 2.5) * px)
+          + colorAt(at + vec2(-1.0, 5.0) * px) + colorAt(at - vec2(-1.0, 5.0) * px)) / 6.0 * 0.9;
+        break;
+      }
+      step *= 1.3;
+      reach += step;
+    }
+  }
+  // Water mirrors more the flatter one looks at it.
+  float glance = pow(1.0 - clamp(dot(-normalize(pos), u_up.xyz), 0.0, 1.0), 3.0);
+  vec3 result = mix(dim, u_sky.rgb, (0.04 + 0.2 * glance) * flatness * wet);
+  result = mix(result, mirrored, (0.55 + 0.4 * glance) * puddle * wet);
+  result += ring * 0.16 * puddle * wet;
+  fragColor = vec4(result, 1.0);
+}
+)";
+
+struct WeatherUB {
+	float zrow[4];
+	float vpz[4];     // viewport z center, z scale, wetness, time
+	float proj[4];
+	float screen[4];  // share of the screen to NDC
+	float region[4];
+	float up[4];      // world up and the two ground axes, in camera space
+	float east[4];
+	float north[4];
+	float at[4];      // the camera over the ground
+	float low[4];     // the box of the car, in camera space
+	float high[4];
+	float sky[4];
+};
+
+const UniformBufferDesc weatherUBDesc{ sizeof(WeatherUB), {
+	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(WeatherUB, zrow) },
+	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(WeatherUB, vpz) },
+	{ "u_proj", -1, 2, UniformType::FLOAT4, offsetof(WeatherUB, proj) },
+	{ "u_screen", -1, 3, UniformType::FLOAT4, offsetof(WeatherUB, screen) },
+	{ "u_region", -1, 4, UniformType::FLOAT4, offsetof(WeatherUB, region) },
+	{ "u_up", -1, 5, UniformType::FLOAT4, offsetof(WeatherUB, up) },
+	{ "u_east", -1, 6, UniformType::FLOAT4, offsetof(WeatherUB, east) },
+	{ "u_north", -1, 7, UniformType::FLOAT4, offsetof(WeatherUB, north) },
+	{ "u_at", -1, 8, UniformType::FLOAT4, offsetof(WeatherUB, at) },
+	{ "u_low", -1, 9, UniformType::FLOAT4, offsetof(WeatherUB, low) },
+	{ "u_high", -1, 10, UniformType::FLOAT4, offsetof(WeatherUB, high) },
+	{ "u_sky", -1, 11, UniformType::FLOAT4, offsetof(WeatherUB, sky) },
+} };
+
+// A splash wherever a drop meets what is on screen: placed by looking up the depth there, so it works
+// on any surface of any game.
+const char *const splashVsSource = R"(
+uniform highp sampler2D s_depth;
+uniform vec4 u_zrow, u_vpz, u_region, u_size;
+in vec3 a_position;  // where on screen, and the age
+in vec2 a_texcoord0;
+out vec2 v_corner;
+out float v_age;
+out float v_alpha;
+void main() {
+  float d = texture(s_depth, a_position.xy * u_region.xy).r;
+  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
+  float z = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
+  float far = max(-z, 1.0);
+  // Half a unit across, in shares of the screen.
+  vec2 size = clamp(u_size.xy * 0.11 / far, vec2(0.002, 0.003), vec2(0.012, 0.018));
+  v_corner = a_texcoord0;
+  v_age = a_position.z;
+  v_alpha = d * 65536.0 >= 2.0 ? 1.0 - smoothstep(12.0, 28.0, -z) : 0.0;
+  vec2 at = a_position.xy + a_texcoord0 * size;
+  gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+// A flat ring that spreads, with a few drops thrown up from it. -y of the corner is up the screen.
+const char *const splashFsSource = R"(
+uniform vec4 u_color;
+in vec2 v_corner;
+in float v_age;
+in float v_alpha;
+out vec4 fragColor;
+void main() {
+  vec2 p = vec2(v_corner.x, (v_corner.y - 0.3) * 2.5);
+  float ring = 1.0 - smoothstep(0.05, 0.3, abs(length(p) - 0.2 - 0.75 * v_age));
+  float thrown = 0.0;
+  for (int i = -1; i <= 1; i++) {
+    vec2 drop = vec2(float(i) * (0.15 + 0.45 * v_age), 0.3 - (1.3 - 0.35 * abs(float(i))) * 4.0 * v_age * (1.0 - v_age) * 0.7);
+    thrown = max(thrown, 1.0 - smoothstep(0.06, 0.2, length(v_corner - drop)));
+  }
+  float alpha = max(ring * 0.7, thrown) * (1.0 - v_age) * v_alpha * u_color.a;
+  if (alpha <= 0.0) discard;
+  fragColor = vec4(u_color.rgb, alpha);
+}
+)";
+
+struct SplashUB {
+	float zrow[4];
+	float vpz[4];
+	float region[4];
+	float size[4];
+	float color[4];
+};
+
+const UniformBufferDesc splashUBDesc{ sizeof(SplashUB), {
+	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(SplashUB, zrow) },
+	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(SplashUB, vpz) },
+	{ "u_region", -1, 2, UniformType::FLOAT4, offsetof(SplashUB, region) },
+	{ "u_size", -1, 3, UniformType::FLOAT4, offsetof(SplashUB, size) },
+	{ "u_color", -1, 4, UniformType::FLOAT4, offsetof(SplashUB, color) },
+} };
+
 bool IsIdentityView(const float *m) {
 	static const float identity[12] = { 1,0,0, 0,1,0, 0,0,1, 0,0,0 };
 	for (int i = 0; i < 12; i++) {
@@ -617,6 +814,29 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 		dustVs->Release();
 		dustFs->Release();
 	}
+	ShaderModule *weatherVs = compile(ShaderStage::Vertex, rollVsSource, "remaster_weather_vs");
+	ShaderModule *weatherFs = compile(ShaderStage::Fragment, weatherFsSource, "remaster_weather_fs");
+	if (weatherVs && weatherFs) {
+		BlendState *colorOnly = draw->CreateBlendState({ false, 0x7 });
+		static const SamplerDef weatherSamplers[] = { { 0, "s_depth" }, { 1, "s_color" } };
+		PipelineDesc weatherDesc{ Primitive::TRIANGLE_LIST, { weatherVs, weatherFs }, blurLayout, noDepth, colorOnly, raster, &weatherUBDesc, weatherSamplers };
+		weather_ = draw->CreateGraphicsPipeline(weatherDesc, "remaster_weather");
+		colorOnly->Release();
+		weatherVs->Release();
+		weatherFs->Release();
+	}
+	ShaderModule *splashVs = compile(ShaderStage::Vertex, splashVsSource, "remaster_splash_vs");
+	ShaderModule *splashFs = compile(ShaderStage::Fragment, splashFsSource, "remaster_splash_fs");
+	if (splashVs && splashFs) {
+		BlendState *over = draw->CreateBlendState({ true, 0x7,
+			Draw::BlendFactor::SRC_ALPHA, Draw::BlendFactor::ONE_MINUS_SRC_ALPHA, Draw::BlendOp::ADD, Draw::BlendFactor::ZERO, Draw::BlendFactor::ONE, Draw::BlendOp::ADD });
+		static const SamplerDef splashSamplers[] = { { 0, "s_depth" } };
+		PipelineDesc splashDesc{ Primitive::TRIANGLE_LIST, { splashVs, splashFs }, casterLayout, noDepth, over, raster, &splashUBDesc, splashSamplers };
+		splash_ = draw->CreateGraphicsPipeline(splashDesc, "remaster_splash");
+		over->Release();
+		splashVs->Release();
+		splashFs->Release();
+	}
 	multiply->Release();
 	groundVs->Release();
 	groundFs->Release();
@@ -653,6 +873,8 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 void RemasterGLES::DeviceLost() {
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
+	if (weather_) { weather_->Release(); weather_ = nullptr; }
+	if (splash_) { splash_->Release(); splash_ = nullptr; }
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
@@ -717,6 +939,8 @@ void RemasterGLES::LoadMaps() {
 	matches_.assign(maps_.size(), 0);
 	const PSPFileInfo envs = pspFileSystem.GetFileInfo(DISC_ENVS);
 	generic_ = maps_.empty() && !(envs.exists && envs.type == FILETYPE_DIRECTORY);
+	// Test Drive Unlimited: rain under an overcast sky, and a camera that moves like one held by hand.
+	driving_ = generic_ && gameID == "ULUS10249";
 }
 
 bool RemasterGLES::ActiveMapIs(const char *suffix) const {
@@ -820,14 +1044,29 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// Before the blur, so the shadows soften with what they fall on.
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
+			if (driving_) {
+				memcpy(carLow_, carLowNow_, sizeof(carLow_));
+				memcpy(carHigh_, carHighNow_, sizeof(carHigh_));
+				for (int k = 0; k < 3; k++) {
+					carLowNow_[k] = 1000.0f;
+					carHighNow_[k] = -1000.0f;
+				}
+				UpdateDriving();
+				ApplyRain(draw, fbman);
+			}
 			// In space everything is far away, and the blur would swallow the stars.
 			// Its distances mean nothing in a game with units of its own.
 			bool copied = false;
 			if (!generic_ && LevelInView() && !ActiveMapIs("sp"))
 				copied = ApplyBlur(draw, fbman);
 			// After the blur, which would smear them with what is behind. Space has no air.
-			if (generic_ || AirAround())
+			// Rain clears the dust out of the air.
+			if ((generic_ && !(driving_ && wet_ > 0.5f)) || AirAround())
 				ApplyDust(draw, fbman, copied);
+			if (driving_) {
+				UpdateHandheld();
+				ApplyRoll(draw, fbman);
+			}
 			// Last, so that everything in the scene banks together. The HUD comes after and stays level.
 			if (!generic_) {
 				UpdateRoll();
@@ -1795,7 +2034,7 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	// Too little to see is not worth a copy of the picture.
-	if (std::fabs(bank_) < 0.0005f || failed_ || !vfb || !vfb->fbo)
+	if ((std::fabs(bank_) < 0.0005f && std::fabs(shakeX_) + std::fabs(shakeY_) < 0.05f) || failed_ || !vfb || !vfb->fbo)
 		return false;
 	if (!roll_ && !CreateObjects(draw)) {
 		failed_ = true;
@@ -1813,7 +2052,10 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
 	ub.turn[0] = cosf(bank_);
 	ub.turn[1] = sinf(bank_);
-	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height));
+	// The shake needs a margin of its own, so as never to show past the picture's edge.
+	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height) + (driving_ ? HANDHELD_MARGIN : 0.0f));
+	ub.size[2] = shakeX_;
+	ub.size[3] = shakeY_;
 	ub.size[0] = vfb->width; ub.size[1] = vfb->height;
 
 	static const float triangle[] = {
@@ -1994,6 +2236,9 @@ void RemasterGLES::OnGenericDraw(bool identityView) {
 		zScale_ = getFloat24(gstate.viewportzscale);
 		RememberViewport();
 	}
+	// White is what some see-through effects set.
+	if (gstate.isFogEnabled() && gstate.isDepthWriteEnabled() && (gstate.fogcolor & 0xFFFFFF) != 0xFFFFFF)
+		fogSeen_ = gstate.fogcolor & 0xFFFFFF;
 	// The sun may come with either kind of view: some games put the camera into the world matrix.
 	if (gstate.isLightingEnabled()) {
 		for (int i = 0; i < 4; i++) {
@@ -2049,6 +2294,31 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		else
 			out[3] = out[4] = 0.0f;
 	}
+	if (driving_) {
+		// The first vertex, known again next frame by where the model has it.
+		u32 bits[3];
+		memcpy(bits, positions + (size_t)lower * stride, 12);
+		const uint64_t key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
+		Seen seen;
+		memcpy(seen.p, scratch_.data(), sizeof(seen.p));
+		seenNow_[key] = seen;
+		// What is small and sits right in front of the camera is the car being driven.
+		float low[3], high[3];
+		memcpy(low, scratch_.data(), sizeof(low));
+		memcpy(high, scratch_.data(), sizeof(high));
+		for (size_t i = 0; i + 5 <= scratch_.size(); i += 5) {
+			for (int k = 0; k < 3; k++) {
+				low[k] = std::min(low[k], scratch_[i + k]);
+				high[k] = std::max(high[k], scratch_[i + k]);
+			}
+		}
+		if (low[0] > -1.8f && high[0] < 1.8f && high[2] < -1.5f && low[2] > -11.0f && low[1] > -4.0f && high[1] < 1.0f && high[1] - low[1] > 0.15f) {
+			for (int k = 0; k < 3; k++) {
+				carLowNow_[k] = std::min(carLowNow_[k], low[k]);
+				carHighNow_[k] = std::max(carHighNow_[k], high[k]);
+			}
+		}
+	}
 	for (int first = 0; first + 3 <= count && casters_.size() < MAX_LIVE_FLOATS; first += strip ? 1 : 3) {
 		const float *corners[3];
 		for (int corner = 0; corner < 3; corner++)
@@ -2075,6 +2345,243 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		return;
 	if (casterBatches_.empty() || casterBatches_.back().texture != texture || casterBatches_.back().alphaRef != alphaRef)
 		casterBatches_.push_back({ start, texture, alphaRef });
+}
+
+// Follows the camera from how what stands still seems to move, as some games move their origin around.
+// Also reads the weather off the fog, which is grey under an overcast sky.
+void RemasterGLES::UpdateDriving() {
+	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
+	const float dt = (float)std::max(0.0, std::min(now - driveTime_, 0.1));
+	driveTime_ = now;
+
+	// Where things seen in both frames put the camera. Most of them stand still, so the middle value holds.
+	std::vector<float> moves[3];
+	for (const auto &seen : seenNow_) {
+		const auto before = seenBefore_.find(seen.first);
+		if (before == seenBefore_.end())
+			continue;
+		for (int i = 0; i < 3; i++)
+			moves[i].push_back(Dot(&viewBefore_[i * 3], before->second.p) - Dot(&view_[i * 3], seen.second.p));
+	}
+	float move[3]{};
+	if (moves[0].size() >= 6) {
+		for (int i = 0; i < 3; i++) {
+			std::nth_element(moves[i].begin(), moves[i].begin() + moves[i].size() / 2, moves[i].end());
+			move[i] = moves[i][moves[i].size() / 2];
+		}
+	}
+	const bool plausible = Dot(move, move) < 8.0f * 8.0f;
+	float speed = 0.0f, turn = 0.0f;
+	if (dt > 0.001f && plausible) {
+		for (int i = 0; i < 3; i++)
+			travel_[i] += move[i];
+		speed = sqrtf(Dot(move, move)) / dt;
+		// The turn: how far the old line of sight has swung to the side.
+		float ahead[3];
+		for (int i = 0; i < 3; i++)
+			ahead[i] = viewBefore_[i * 3 + 2];
+		const float side = view_[0] * ahead[0] + view_[3] * ahead[1] + view_[6] * ahead[2];
+		if (std::fabs(side) < 0.2f)
+			turn = side / dt;
+	}
+	if (dt > 0.0f) {
+		const float follow = 1.0f - expf(-dt * 4.0f);
+		speed_ += (speed - speed_) * follow;
+		turn_ += (turn - turn_) * follow;
+	}
+	memcpy(viewBefore_, view_, sizeof(viewBefore_));
+	seenBefore_.swap(seenNow_);
+	seenNow_.clear();
+
+	const float r = (fogSeen_ & 0xFF) / 255.0f, g = ((fogSeen_ >> 8) & 0xFF) / 255.0f, b = ((fogSeen_ >> 16) & 0xFF) / 255.0f;
+	const float most = std::max({ r, g, b }), least = std::min({ r, g, b });
+	const bool overcast = fogSeen_ != 0 && most > 0.3f && most < 0.82f && most - least < 0.12f * most;
+	if (wet_ < 0.0f)
+		wet_ = overcast ? 1.0f : 0.0f;
+	else
+		wet_ = std::max(0.0f, std::min(wet_ + (overcast ? dt : -dt) * 0.5f, 1.0f));
+}
+
+// Wet ground first, then the drops in the air and their splashes.
+bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
+	if (wet_ <= 0.0f || failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
+		return false;
+	if (!caster_ && !CreateObjects(draw)) {
+		failed_ = true;
+		return false;
+	}
+	int w, h;
+	float scale;
+	if (!weather_ || !splash_ || !dust_ || !PrepareCopy(draw, vfb, &w, &h, &scale))
+		return false;
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
+	const float regionW = std::min((float)w, vfb->width * scale);
+	const float regionH = std::min((float)h, vfb->height * scale);
+	const double time = fmod(time_now_d(), 600.0);
+
+	int axis = 0;
+	for (int k = 1; k < 3; k++) {
+		if (std::fabs(view_[k * 3 + 1]) > std::fabs(view_[axis * 3 + 1]))
+			axis = k;
+	}
+	const int east = (axis + 1) % 3, north = (axis + 2) % 3;
+	const float sign = view_[axis * 3 + 1] < 0.0f ? -1.0f : 1.0f;
+
+	WeatherUB ub{};
+	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
+	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_; ub.vpz[2] = wet_; ub.vpz[3] = (float)time;
+	ub.proj[0] = proj_[0]; ub.proj[1] = proj_[5]; ub.proj[2] = proj_[8]; ub.proj[3] = proj_[9];
+	ub.screen[0] = vfb->width / vpXScale_; ub.screen[1] = (offsetX_ - vpXCenter_) / vpXScale_;
+	ub.screen[2] = vfb->height / vpYScale_; ub.screen[3] = (offsetY_ - vpYCenter_) / vpYScale_;
+	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
+	for (int i = 0; i < 3; i++) {
+		ub.up[i] = sign * view_[axis * 3 + i];
+		ub.east[i] = view_[east * 3 + i];
+		ub.north[i] = view_[north * 3 + i];
+		ub.low[i] = carLow_[i];
+		ub.high[i] = carHigh_[i];
+	}
+	// Wrapped, to keep the pattern sharp after a long drive.
+	ub.at[0] = (float)fmod(travel_[east], 2000.0);
+	ub.at[1] = (float)fmod(travel_[north], 2000.0);
+	ub.sky[0] = (fogSeen_ & 0xFF) / 255.0f; ub.sky[1] = ((fogSeen_ >> 8) & 0xFF) / 255.0f; ub.sky[2] = ((fogSeen_ >> 16) & 0xFF) / 255.0f;
+
+	static const float triangle[] = {
+		-1.0f, -1.0f, 0.0f, 0.0f,
+		 3.0f, -1.0f, 2.0f, 0.0f,
+		-1.0f,  3.0f, 0.0f, 2.0f,
+	};
+	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_weather");
+	draw->SetViewport({ 0.0f, 0.0f, regionW, regionH, 0.0f, 1.0f });
+	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
+	draw->BindPipeline(weather_);
+	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
+	draw->BindSamplerStates(0, 1, &nearest_);
+	draw->BindSamplerStates(1, 1, &linear_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->DrawUP(triangle, 3);
+
+	// Splashes: each lives a moment at one spot of the screen, then shows up at another.
+	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+	std::vector<float> quads;
+	quads.reserve(SPLASH_COUNT * 30);
+	for (int i = 0; i < SPLASH_COUNT; i++) {
+		const double life = time / SPLASH_SECONDS + i * 0.618034;
+		u32 seed = (u32)i * 2654435761u + (u32)life * 1013904223u;
+		seed = (seed ^ (seed >> 15)) * 2246822519u;
+		const float x = (seed & 0xFFFF) / 65535.0f;
+		// Mostly the lower half, where the ground is.
+		const float y = 0.3f + 0.7f * (((seed >> 16) & 0xFFFF) / 65535.0f);
+		const float age = (float)(life - floor(life));
+		for (const auto &c : corners) {
+			const float vertex[5] = { x, y, age, c[0], c[1] };
+			quads.insert(quads.end(), vertex, vertex + 5);
+		}
+	}
+	SplashUB splash{};
+	memcpy(splash.zrow, ub.zrow, sizeof(splash.zrow));
+	memcpy(splash.vpz, ub.vpz, sizeof(splash.vpz));
+	memcpy(splash.region, ub.region, sizeof(splash.region));
+	splash.size[0] = proj_[0] * std::fabs(vpXScale_) / vfb->width;
+	splash.size[1] = std::fabs(proj_[5] * vpYScale_) / vfb->height;
+	splash.color[0] = 0.85f; splash.color[1] = 0.88f; splash.color[2] = 0.92f; splash.color[3] = 0.55f * wet_;
+	draw->BindPipeline(splash_);
+	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+	draw->BindSamplerStates(0, 1, &nearest_);
+	draw->UpdateDynamicUniformBuffer(&splash, sizeof(splash));
+	draw->DrawUP(quads.data(), (int)(quads.size() / 5));
+
+	// Falling drops, in a box that travels with the camera. Each streak runs the way it moves as seen from
+	// the camera, so they slant with speed.
+	quads.clear();
+	float camera[3];
+	for (int k = 0; k < 3; k++)
+		camera[k] = (float)fmod(travel_[k], (double)RAIN_BOX * 100.0);
+	const float forward[3] = { view_[2], view_[5], view_[8] };
+	float fall[3]{};
+	fall[axis] = -sign * RAIN_SPEED;
+	u32 seed = 7;
+	auto next = [&seed]() {
+		seed = seed * 1664525u + 1013904223u;
+		return (float)(seed >> 8) / 16777216.0f;
+	};
+	for (int i = 0; i < RAIN_COUNT; i++) {
+		float offset[3], head[3], tail[3];
+		const float pace = 0.8f + 0.4f * next();
+		for (int k = 0; k < 3; k++) {
+			const double from = next() * RAIN_BOX + time * fall[k] * pace - camera[k];
+			offset[k] = (float)(from - RAIN_BOX * floor(from / RAIN_BOX + 0.5));
+		}
+		for (int k = 0; k < 3; k++)
+			head[k] = view_[k] * offset[0] + view_[3 + k] * offset[1] + view_[6 + k] * offset[2];
+		float moving[3];
+		for (int k = 0; k < 3; k++)
+			moving[k] = fall[k] * pace + forward[k] * speed_ * 0.5f;
+		for (int k = 0; k < 3; k++)
+			tail[k] = head[k] - (view_[k] * moving[0] + view_[3 + k] * moving[1] + view_[6 + k] * moving[2]) * RAIN_STREAK;
+		const float w0 = proj_[11] * head[2], w1 = proj_[11] * tail[2];
+		if (w0 < 1.0f || w1 < 1.0f || -head[2] >= RAIN_BOX * 0.5f)
+			continue;
+		const float ax = (proj_[0] * head[0] + proj_[8] * head[2]) / w0 * vpXScale_ + vpXCenter_ - offsetX_;
+		const float ay = (proj_[5] * head[1] + proj_[9] * head[2]) / w0 * vpYScale_ + vpYCenter_ - offsetY_;
+		const float bx = (proj_[0] * tail[0] + proj_[8] * tail[2]) / w1 * vpXScale_ + vpXCenter_ - offsetX_;
+		const float by = (proj_[5] * tail[1] + proj_[9] * tail[2]) / w1 * vpYScale_ + vpYCenter_ - offsetY_;
+		float dx = bx - ax, dy = by - ay;
+		const float length = sqrtf(dx * dx + dy * dy);
+		if (length < 0.5f || length > 90.0f || std::min(ax, bx) > vfb->width || std::max(ax, bx) < 0.0f || std::min(ay, by) > vfb->height || std::max(ay, by) < 0.0f)
+			continue;
+		dx /= length;
+		dy /= length;
+		for (const auto &c : corners) {
+			const float along = (c[1] + 1.0f) * 0.5f;
+			const float sx = ax + (bx - ax) * along - dy * c[0] * 0.55f;
+			const float sy = ay + (by - ay) * along + dx * c[0] * 0.55f;
+			const float vertex[5] = { sx / vfb->width * 2.0f - 1.0f, sy / vfb->height * 2.0f - 1.0f, head[2], c[0], c[1] * 0.7f };
+			quads.insert(quads.end(), vertex, vertex + 5);
+		}
+	}
+	if (!quads.empty()) {
+		DustUB drops{};
+		memcpy(drops.zrow, ub.zrow, sizeof(drops.zrow));
+		memcpy(drops.vpz, ub.vpz, sizeof(drops.vpz));
+		memcpy(drops.region, ub.region, sizeof(drops.region));
+		drops.color[0] = 0.82f; drops.color[1] = 0.85f; drops.color[2] = 0.9f; drops.color[3] = 1.0f;
+		drops.range[0] = RAIN_BOX * 0.35f; drops.range[1] = RAIN_BOX * 0.5f;
+		drops.range[2] = 0.4f * wet_; drops.range[3] = 0.55f * wet_;
+		draw->BindPipeline(dust_);
+		draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+		draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
+		draw->BindSamplerStates(0, 1, &nearest_);
+		draw->BindSamplerStates(1, 1, &nearest_);
+		draw->UpdateDynamicUniformBuffer(&drops, sizeof(drops));
+		draw->DrawUP(quads.data(), (int)(quads.size() / 5));
+	}
+
+	draw->BindTexture(1, nullptr);
+	draw->BindTexture(0, nullptr);
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	fbman->RebindFramebuffer("after remaster rain");
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return true;
+}
+
+// A camera held by hand: it leans into turns and trembles, a little at rest and more with speed.
+void RemasterGLES::UpdateHandheld() {
+	const float fast = std::max(0.0f, std::min(speed_ / HANDHELD_FULL_SPEED, 1.0f));
+	const double t = CoreTiming::GetGlobalTimeUs() * 0.000001;
+	// Waves that do not line up, so it does not look like a pattern.
+	auto wander = [t](double a, double b, double c) {
+		return (float)(sin(t * a) * 0.55 + sin(t * b + 1.7) * 0.3 + sin(t * c + 4.1) * 0.15);
+	};
+	const float amount = 0.6f + 1.9f * fast;
+	shakeX_ = amount * wander(2.3, 5.9, 13.1);
+	shakeY_ = amount * wander(2.9, 7.3, 17.0);
+	const float lean = std::max(-1.0f, std::min(turn_ / HANDHELD_FULL_TURN, 1.0f)) * ROLL_DEGREES * std::min(speed_ / 8.0f, 1.0f);
+	bank_ = (lean + (0.12f + 0.4f * fast) * wander(1.9, 4.7, 11.3)) * 3.14159265f / 180.0f;
 }
 
 // Draws this frame's casters from the sun, then darkens the finished scene where the sun does not reach.
@@ -2117,6 +2624,17 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	Normalize(up);
 	// The sun, never below the lowest elevation. Without one in the game, from behind the camera's left.
 	float sun[3] = { -0.5f, 0.7f, 0.5f };
+	if (!haveGameSun_ && driving_) {
+		// Without one in the game, it is put where that was on first sight and stays there in the world,
+		// rather than turning with the camera.
+		if (!haveWorldSun_) {
+			for (int i = 0; i < 3; i++)
+				worldSun_[i] = Dot(&view_[i * 3], sun);
+			haveWorldSun_ = true;
+		}
+		for (int i = 0; i < 3; i++)
+			sun[i] = view_[i] * worldSun_[0] + view_[3 + i] * worldSun_[1] + view_[6 + i] * worldSun_[2];
+	}
 	if (haveGameSun_ && gameSunInCamera_) {
 		memcpy(sun, gameSun_, sizeof(sun));
 	} else if (haveGameSun_) {
