@@ -101,6 +101,8 @@ private:
 	bool shadeDrawn_ = false;  // The battle was darkened in the frame being drawn.
 	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard is up, or was and one has not played since.
 	bool hudDrawn_ = false;  // The score bar of someone playing.
+	bool areaDrawn_ = false;  // The screen where one picks the area to start in.
+	double areaTime_ = 0.0, boardTime_ = 0.0;  // When that screen and the scoreboard were last shown.
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	double groundUntil_ = 0.0;
 	void UpdateRoll();

@@ -90,7 +90,7 @@ constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 constexpr float ROLL_DEGREES = 1.5f;
 constexpr float ROLL_FROM_SPEED = 0.6f;
 constexpr float ROLL_FULL_SPEED = 3.5f;
-// One picture wipes away into the next, on respawn and on reaching space.
+// One picture wipes away into the next, on loading, on respawn and on reaching space.
 constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
 // How long after the ground was last seen arriving in space still counts as having flown there.
@@ -664,6 +664,7 @@ void RemasterGLES::DeviceLost() {
 	wipeAt_ = 1.0f;
 	shownAddress_ = 0;
 	wasMenu_ = false;
+	areaDrawn_ = false;
 	if (linear_) { linear_->Release(); linear_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
@@ -775,6 +776,7 @@ void RemasterGLES::SunDirection(float out[3]) const {
 
 static bool IsMenuShade(const void *verts, int stride, int vertexCount);
 static bool IsTeamEmblem(const void *verts, int stride, int vertexCount);
+static bool IsAreaScreen(const void *verts, int stride, int vertexCount);
 
 void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, const void *verts, int stride, int vertexCount) {
 	receiver_ = Receiver::NONE;
@@ -806,6 +808,9 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		else if (IsTeamEmblem(verts, stride, vertexCount))
 			(shadeDrawn_ ? menuDrawn_ : hudDrawn_) = true;
 	}
+
+	if (!generic_ && IsAreaScreen(verts, stride, vertexCount))
+		areaDrawn_ = true;
 
 	// Some games draw their HUD with an ordinary transform and a flat projection instead.
 	if (gstate.isModeThrough() || (generic_ && gstate.projMatrix[11] == 0.0f && !gstate.isDepthTestEnabled())) {
@@ -1851,19 +1856,26 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		const bool playing = hudDrawn_ && !shadeDrawn_;
 		if (playing && LevelInView() && ActiveMapIs("gr"))
 			groundUntil_ = now + SPACE_SECONDS;
-		// Only two things wipe: coming back to life, which is the first time one plays again after the
-		// scoreboard, and flying from the ground up into space.
+		// Only three things wipe: reaching the screen where one picks the area to start in, coming back to
+		// life, which is the first time one plays again after that screen or the scoreboard, and flying from
+		// the ground up into space. Right after the scoreboard that screen is part of coming back to life.
+		const bool arrived = areaDrawn_ && now - areaTime_ > 1.0 && now - boardTime_ > 5.0;
 		const bool respawned = playing && wasMenu_;
 		const bool toSpace = ActiveMapIs("sp") && now < groundUntil_;
-		const bool changed = respawned || toSpace;
-		if (menuDrawn_) {
-			wasMenu_ = true;
-			groundUntil_ = 0.0;
-		}
+		const bool changed = arrived || respawned || toSpace;
 		if (changed) {
 			wasMenu_ = false;
 			groundUntil_ = 0.0;
 		}
+		if (menuDrawn_ || areaDrawn_) {
+			wasMenu_ = true;
+			groundUntil_ = 0.0;
+		}
+		if (menuDrawn_)
+			boardTime_ = now;
+		if (areaDrawn_)
+			areaTime_ = now;
+		areaDrawn_ = false;
 		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
 			// The buffer shown until now still holds the old scene.
 			VirtualFramebuffer *old = nullptr;
@@ -2439,6 +2451,18 @@ static bool IsTeamEmblem(const void *verts, int stride, int vertexCount) {
 		return false;
 	const int width = std::abs(b[0] - a[0]);
 	return width >= 20 && width <= 32 && std::max(a[1], b[1]) <= 48;
+}
+
+// The strip of bars that runs across the screen where one picks the area to start in.
+static bool IsAreaScreen(const void *verts, int stride, int vertexCount) {
+	const int16_t *a, *b;
+	if (!RectCorners(verts, stride, vertexCount, &a, &b))
+		return false;
+	if (!gstate.isTextureMapEnabled() || gstate.getTextureWidth(0) != 64 || gstate.getTextureHeight(0) != 64)
+		return false;
+	// It moves up and down, so only its size counts.
+	const int height = std::abs(b[1] - a[1]);
+	return std::abs(b[0] - a[0]) >= 480 && height >= 30 && height <= 60;
 }
 
 // A see-through black rectangle over the whole screen.
