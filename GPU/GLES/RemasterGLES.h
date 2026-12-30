@@ -98,13 +98,11 @@ private:
 	float wipeAt_ = 1.0f;  // How far the wipe is, 1 when there is none.
 	double wipeTime_ = 0.0;
 	int wipeStyle_ = 0, wipeWay_ = 0;
-	bool sceneDrawn_ = false, wasScene_ = false;
 	bool shadeDrawn_ = false;  // The battle was darkened in the frame being drawn.
 	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard over the battle.
 	bool hudDrawn_ = false;  // The score bar of someone playing.
 	u32 shownAddress_ = 0;  // The game buffer shown last.
-	// The pictures the 2D draws use, in the frame being drawn and in the one shown.
-	std::vector<u64> uiNow_, uiShown_;
+	double groundUntil_ = 0.0;
 	void UpdateRoll();
 	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float bank_ = 0.0f;  // The view's roll now, in radians.

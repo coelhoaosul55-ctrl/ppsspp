@@ -90,9 +90,11 @@ constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 constexpr float ROLL_DEGREES = 1.5f;
 constexpr float ROLL_FROM_SPEED = 0.6f;
 constexpr float ROLL_FULL_SPEED = 3.5f;
-// One scene wipes away into the next, from loading to battle and back, and on respawn.
+// One picture wipes away into the next, on respawn and on reaching space.
 constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
+// How long after the ground was last seen arriving in space still counts as having flown there.
+constexpr double SPACE_SECONDS = 60.0;
 // How dark the game makes what is behind its menus and the scoreboard.
 constexpr int MENU_SHADE_ALPHA = 0x91;
 
@@ -795,13 +797,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	if (!vfb || vfb->width < 400)
 		return;
 
-	// Which pictures the 2D part of the screen is made of tells one menu from the next.
-	if (!generic_ && gstate.isModeThrough() && gstate.isTextureMapEnabled() && uiNow_.size() < 64) {
-		const u64 picture = ((u64)gstate.getTextureAddress(0) << 32) | ((u64)gstate.getTextureWidth(0) << 16) | gstate.getTextureHeight(0);
-		if (std::find(uiNow_.begin(), uiNow_.end(), picture) == uiNow_.end())
-			uiNow_.push_back(picture);
-	}
-
 	// The pause menu and the scoreboard shown after dying darken the battle first. Only the scoreboard
 	// then draws the teams' emblems, which are otherwise part of the score bar.
 	if (!generic_ && gstate.isModeThrough()) {
@@ -831,7 +826,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			if (!generic_) {
 				UpdateRoll();
 				ApplyRoll(draw, fbman);
-				sceneDrawn_ = LevelInView();
 			}
 			sceneDraws_ = 0;
 			// The effects of this frame light the next one.
@@ -1852,31 +1846,17 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 
 	// The same buffer again is the same game frame again.
 	if (vfb->fb_address != shownAddress_) {
-		// The pause menu changes nothing.
-		const bool paused = shadeDrawn_ && !menuDrawn_;
-		// The score bar is there for as long as one is playing, whether or not the level is on screen.
-		const bool playing = hudDrawn_ && !shadeDrawn_;
-		// Another screen of the menus, or a loading one: most of its pictures are new. Not while the level
-		// is being drawn, where the HUD changes on its own.
-		bool swapped = false;
-		if (!uiNow_.empty() && !paused) {
-			if (!playing && !uiShown_.empty() && gpuStats.totals.numFlips - levelFlip_ > 2) {
-				size_t kept = 0;
-				for (u64 picture : uiNow_)
-					kept += std::find(uiShown_.begin(), uiShown_.end(), picture) != uiShown_.end();
-				swapped = kept * 2 < std::min(uiNow_.size(), uiShown_.size());
-			}
-			uiShown_ = uiNow_;
-		}
-		uiNow_.clear();
-		// A menu has taken the level's place, without waiting for the level to be given up on.
-		if (swapped)
-			levelFlip_ = gpuStats.totals.numFlips - 100;
-		const bool scene = playing || (sceneDrawn_ && !swapped);
-		const bool menu = menuDrawn_;
-		// Into or out of battle, another screen of the menus, or the scoreboard over the battle. Nothing that
-		// happens while playing: boarding a ship or flying off to another of the level's maps.
-		const bool changed = !paused && (swapped || scene != wasScene_ || menu != wasMenu_);
+		// The score bar is there for as long as one is playing. Under the darkening it is the scoreboard's.
+		if (hudDrawn_ && !shadeDrawn_ && LevelInView() && ActiveMapIs("gr"))
+			groundUntil_ = now + SPACE_SECONDS;
+		// Only two things wipe: the scoreboard that comes up after dying, and flying from the ground up
+		// into space.
+		const bool died = menuDrawn_ && !wasMenu_;
+		const bool toSpace = ActiveMapIs("sp") && now < groundUntil_;
+		const bool changed = died || toSpace;
+		if (died || toSpace)
+			groundUntil_ = 0.0;
+		wasMenu_ = menuDrawn_;
 		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
 			// The buffer shown until now still holds the old scene.
 			VirtualFramebuffer *old = nullptr;
@@ -1897,11 +1877,6 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 			}
 		}
 		shownAddress_ = vfb->fb_address;
-		if (!paused) {
-			wasScene_ = scene;
-			wasMenu_ = menu;
-		}
-		sceneDrawn_ = false;
 		menuDrawn_ = false;
 		hudDrawn_ = false;
 		shadeDrawn_ = false;
