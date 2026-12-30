@@ -663,6 +663,7 @@ void RemasterGLES::DeviceLost() {
 	if (out_) { out_->Release(); out_ = nullptr; }
 	wipeAt_ = 1.0f;
 	shownAddress_ = 0;
+	wasMenu_ = false;
 	if (linear_) { linear_->Release(); linear_ = nullptr; }
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
@@ -1847,16 +1848,22 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 	// The same buffer again is the same game frame again.
 	if (vfb->fb_address != shownAddress_) {
 		// The score bar is there for as long as one is playing. Under the darkening it is the scoreboard's.
-		if (hudDrawn_ && !shadeDrawn_ && LevelInView() && ActiveMapIs("gr"))
+		const bool playing = hudDrawn_ && !shadeDrawn_;
+		if (playing && LevelInView() && ActiveMapIs("gr"))
 			groundUntil_ = now + SPACE_SECONDS;
-		// Only two things wipe: the scoreboard that comes up after dying, and flying from the ground up
-		// into space.
-		const bool died = menuDrawn_ && !wasMenu_;
+		// Only two things wipe: coming back to life, which is the first time one plays again after the
+		// scoreboard, and flying from the ground up into space.
+		const bool respawned = playing && wasMenu_;
 		const bool toSpace = ActiveMapIs("sp") && now < groundUntil_;
-		const bool changed = died || toSpace;
-		if (died || toSpace)
+		const bool changed = respawned || toSpace;
+		if (menuDrawn_) {
+			wasMenu_ = true;
 			groundUntil_ = 0.0;
-		wasMenu_ = menuDrawn_;
+		}
+		if (changed) {
+			wasMenu_ = false;
+			groundUntil_ = 0.0;
+		}
 		if (changed && shownAddress_ != 0 && wipeAt_ >= 1.0f) {
 			// The buffer shown until now still holds the old scene.
 			VirtualFramebuffer *old = nullptr;

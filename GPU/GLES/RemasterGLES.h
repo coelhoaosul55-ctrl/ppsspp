@@ -99,7 +99,7 @@ private:
 	double wipeTime_ = 0.0;
 	int wipeStyle_ = 0, wipeWay_ = 0;
 	bool shadeDrawn_ = false;  // The battle was darkened in the frame being drawn.
-	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard over the battle.
+	bool menuDrawn_ = false, wasMenu_ = false;  // The scoreboard is up, or was and one has not played since.
 	bool hudDrawn_ = false;  // The score bar of someone playing.
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	double groundUntil_ = 0.0;
