@@ -31,6 +31,7 @@
 #include "Common/TimeUtil.h"
 #include "Core/Config.h"
 #include "Core/CoreTiming.h"
+#include "Core/HLE/sceCtrl.h"
 #include "Core/ELF/ParamSFO.h"
 #include "Core/FileSystems/MetaFileSystem.h"
 #include "Common/System/OSD.h"
@@ -796,6 +797,13 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 	// The game also draws into small off-screen buffers (portraits, map). Only the screen counts.
 	if (!vfb || vfb->width < 400)
 		return;
+
+	// Which pictures the 2D part of the screen is made of tells one menu from the next.
+	if (!generic_ && gstate.isModeThrough() && gstate.isTextureMapEnabled() && uiNow_.size() < 64) {
+		const u64 picture = ((u64)gstate.getTextureAddress(0) << 32) | ((u64)gstate.getTextureWidth(0) << 16) | gstate.getTextureHeight(0);
+		if (std::find(uiNow_.begin(), uiNow_.end(), picture) == uiNow_.end())
+			uiNow_.push_back(picture);
+	}
 
 	// Some games draw their HUD with an ordinary transform and a flat projection instead.
 	if (gstate.isModeThrough() || (generic_ && gstate.projMatrix[11] == 0.0f && !gstate.isDepthTestEnabled())) {
@@ -1843,7 +1851,23 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 
 	// The same buffer again is the same game frame again.
 	if (vfb->fb_address != shownAddress_) {
-		const bool scene = sceneDrawn_;
+		// Another screen of the menus, or a loading one: most of its pictures are new. Not while the level
+		// is being drawn, where the HUD changes on its own, nor in the pause menu.
+		bool swapped = false;
+		if (!uiNow_.empty() && !(shadeDrawn_ && !menuDrawn_)) {
+			if (!uiShown_.empty() && gpuStats.totals.numFlips - levelFlip_ > 2) {
+				size_t kept = 0;
+				for (u64 picture : uiNow_)
+					kept += std::find(uiShown_.begin(), uiShown_.end(), picture) != uiShown_.end();
+				swapped = kept * 2 < std::min(uiNow_.size(), uiShown_.size());
+			}
+			uiShown_ = uiNow_;
+		}
+		uiNow_.clear();
+		// A menu has taken the level's place, without waiting for the level to be given up on.
+		if (swapped)
+			levelFlip_ = gpuStats.totals.numFlips - 100;
+		const bool scene = sceneDrawn_ && !swapped;
 		const bool menu = scene && menuDrawn_;
 		sceneDrawn_ = false;
 		menuDrawn_ = false;
@@ -1861,7 +1885,7 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		// Into or out of battle, to another of its maps, or the scoreboard opening or closing over it. The camera
 		// also jumps when dying, which is not worth a wipe: only the jump to where one comes back is.
 		const bool respawn = scene && moved > CUT_DISTANCE && now < respawnUntil_;
-		const bool changed = scene != wasScene_ || menu != wasMenu_ || respawn || (scene && activeMap_ != shownMap_);
+		const bool changed = swapped || scene != wasScene_ || menu != wasMenu_ || respawn || (scene && activeMap_ != shownMap_);
 		if (respawn)
 			respawnUntil_ = 0.0;
 		wasMenu_ = menu;
@@ -1897,6 +1921,8 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 	// The frames around a load take long. Do not let one of them swallow the wipe.
 	wipeAt_ += (float)std::max(0.0, std::min(now - wipeTime_, 1.0 / 30.0)) / WIPE_SECONDS;
 	wipeTime_ = now;
+	// Whatever is pressed during the wipe would act on a screen that cannot be seen yet.
+	__CtrlHoldGameInput(0.1);
 	if (wipeAt_ >= 1.0f || !PrepareWipe(draw, w, h))
 		return nullptr;
 

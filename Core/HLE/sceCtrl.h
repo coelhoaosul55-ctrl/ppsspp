@@ -94,6 +94,8 @@ u32 __CtrlPeekButtons();
 // button's quit screen has the controls). __CtrlPeekButtons still returns the real state.
 void __CtrlSetGameInputBlocked(bool blocked);
 bool __CtrlIsGameInputBlocked();
+// The same for a short while only, such as during a screen transition. It ends by itself.
+void __CtrlHoldGameInput(double seconds);
 
 // Exposed so sceVshBridge can reuse it directly for vshCtrlReadBufferPositive, matching JPCSP.
 int sceCtrlReadBufferPositive(u32 ctrlDataPtr, u32 nBufs);

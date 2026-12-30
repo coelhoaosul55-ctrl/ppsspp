@@ -24,6 +24,7 @@
 #include "Common/Serialize/Serializer.h"
 #include "Common/Serialize/SerializeFuncs.h"
 #include "Common/Math/math_util.h"
+#include "Common/TimeUtil.h"
 #include "Core/CoreTiming.h"
 #include "Core/HLE/HLE.h"
 #include "Core/HLE/ErrorCodes.h"
@@ -113,6 +114,8 @@ static u32 emuRapidFireInterval = 5;
 // Set while a system overlay (the HOME button's quit screen) owns the controls: the game then reads
 // no buttons and centered sticks, as impose does on a PSP. Host-side peeks still see the real state.
 static std::atomic<bool> gameInputBlocked{ false };
+// Host time until which the same applies, for short holds.
+static std::atomic<double> gameInputHeldUntil{ 0.0 };
 
 // Buttons pressed since the last sample. A press and release that both land between two samples
 // would otherwise never be seen by the game. Guarded by ctrlMutex.
@@ -149,7 +152,7 @@ static void __CtrlUpdateLatch()
 		ctrlBufs[ctrlBuf].analog[0][1] = (u8)Clamp(rY + 128, 0.0f, 255.0f);
 	}
 
-	if (gameInputBlocked) {
+	if (gameInputBlocked || time_now_d() < gameInputHeldUntil) {
 		buttons = 0;
 		memset(ctrlBufs[ctrlBuf].analog, CTRL_ANALOG_CENTER, sizeof(ctrlBufs[ctrlBuf].analog));
 	}
@@ -192,6 +195,10 @@ void __CtrlSetGameInputBlocked(bool blocked) {
 
 bool __CtrlIsGameInputBlocked() {
 	return gameInputBlocked;
+}
+
+void __CtrlHoldGameInput(double seconds) {
+	gameInputHeldUntil = time_now_d() + seconds;
 }
 
 u32 __CtrlPeekButtons()
