@@ -109,6 +109,7 @@ constexpr float WIPE_SECONDS = 0.7f;
 constexpr float WIPE_SOFTNESS = 0.05f;  // Width of the edge, as a share of the way it travels.
 // How long after the ground was last seen arriving in space still counts as having flown there.
 constexpr double SPACE_SECONDS = 60.0;
+constexpr double BOARD_AGAIN_SECONDS = 20.0;
 // How dark the game makes what is behind its menus and the scoreboard.
 constexpr int MENU_SHADE_ALPHA = 0x91;
 
@@ -2148,13 +2149,24 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		const bool playing = hudDrawn_ && !shadeDrawn_;
 		if (playing && LevelInView() && ActiveMapIs("gr"))
 			groundUntil_ = now + SPACE_SECONDS;
-		// Only three things wipe: reaching the screen where one picks the area to start in, coming back to
+		if (playing && LevelInView() && ActiveMapIs("sp"))
+			spaceUntil_ = now + SPACE_SECONDS;
+		// Back on the ground, an interior is one of the ground's.
+		if (playing && LevelInView() && ActiveMapIs("gr"))
+			spaceUntil_ = 0.0;
+		// Only four things wipe: reaching the screen where one picks the area to start in, coming back to
 		// life, which is the first time one plays again after that screen or the scoreboard, and flying from
-		// the ground up into space. Right after the scoreboard that screen is part of coming back to life.
+		// the ground up into space, and boarding a ship from space. Right after the scoreboard that screen is part of coming back to life.
 		const bool arrived = areaDrawn_ && now - areaTime_ > 1.0 && now - boardTime_ > 5.0;
 		const bool respawned = playing && wasMenu_;
 		const bool toSpace = ActiveMapIs("sp") && now < groundUntil_;
-		const bool changed = arrived || respawned || toSpace;
+		// Not again for a while, as the ship's mouth can show space and inside by turns.
+		const bool boarded = playing && LevelInView() && ActiveMapIs("in") && now < spaceUntil_ && now - boardedTime_ > BOARD_AGAIN_SECONDS;
+		if (boarded) {
+			boardedTime_ = now;
+			spaceUntil_ = 0.0;
+		}
+		const bool changed = arrived || respawned || toSpace || boarded;
 		if (changed) {
 			wasMenu_ = false;
 			groundUntil_ = 0.0;
@@ -2162,6 +2174,7 @@ Draw::Framebuffer *RemasterGLES::Transition(Draw::DrawContext *draw, Framebuffer
 		if (menuDrawn_ || areaDrawn_) {
 			wasMenu_ = true;
 			groundUntil_ = 0.0;
+			spaceUntil_ = 0.0;
 		}
 		if (menuDrawn_)
 			boardTime_ = now;

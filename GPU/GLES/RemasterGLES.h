@@ -105,6 +105,8 @@ private:
 	double areaTime_ = 0.0, boardTime_ = 0.0;  // When that screen and the scoreboard were last shown.
 	u32 shownAddress_ = 0;  // The game buffer shown last.
 	double groundUntil_ = 0.0;
+	double spaceUntil_ = 0.0;
+	double boardedTime_ = 0.0;
 	void UpdateRoll();
 	bool ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float bank_ = 0.0f;  // The view's roll now, in radians.
