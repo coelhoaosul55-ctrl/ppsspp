@@ -895,7 +895,12 @@ void RemasterGLES::DeviceLost() {
 	casterBatches_.clear();
 	if (nearest_) { nearest_->Release(); nearest_ = nullptr; }
 	if (repeat_) { repeat_->Release(); repeat_ = nullptr; }
-	if (shadow_) { shadow_->Release(); shadow_ = nullptr; }
+	for (BakedShadow &baked : baked_) {
+		if (baked.buffer)
+			baked.buffer->Release();
+		baked = BakedShadow{};
+	}
+	shadow_ = nullptr;
 	if (modelShadow_) { modelShadow_->Release(); modelShadow_ = nullptr; }
 	if (farShadow_) { farShadow_->Release(); farShadow_ = nullptr; }
 	modelShadowValid_ = false;
@@ -963,6 +968,15 @@ void RemasterGLES::LoadDiscMaps() {
 		}
 		return false;
 	};
+	// A level about to be forgotten takes its baked shadow with it. The buffer is used again.
+	for (BakedShadow &baked : baked_) {
+		for (const auto &map : maps_) {
+			if (baked.map == map.get() && map->fromDisc && !wanted(map->name)) {
+				baked.map = nullptr;
+				baked.used = 0;
+			}
+		}
+	}
 	maps_.erase(std::remove_if(maps_.begin(), maps_.end(), [&](const std::unique_ptr<RemasterMap> &map) {
 		return map->fromDisc && !wanted(map->name);
 	}), maps_.end());
@@ -1525,8 +1539,7 @@ void RemasterGLES::AimModelShadows(float right[3], float up[3], float sun[3]) {
 	SunAxes(right, up, sun);
 	indoors_ = ActiveMapIs("in");
 	if (!indoors_ && LevelInView() && ActiveMapIs("gr")) {
-		if (roofMap_ != maps_[activeMap_].get())
-			BuildRoofs(*maps_[activeMap_]);
+		roofMap_ = maps_[activeMap_].get();
 		// The player, the camera and halfway between: any one of them alone may be in a doorway or look out of a window.
 		int covered = 0;
 		for (int step = 0; step < 3; step++) {
@@ -1665,6 +1678,21 @@ void RemasterGLES::UpdateShadows(Draw::DrawContext *draw, FramebufferManagerComm
 		return;
 	if (bakedMap_ == activeMap_)
 		return;
+	const RemasterMap *map = maps_[activeMap_].get();
+	// Going in and out of places must not bake them again each time, which shows as a stutter.
+	auto use = [&](BakedShadow &baked) {
+		baked.used = ++bakedUses_;
+		shadow_ = baked.buffer;
+		memcpy(lightMatrix_, baked.matrix, sizeof(lightMatrix_));
+		shadowRange_ = baked.range;
+		bakedMap_ = activeMap_;
+	};
+	for (BakedShadow &baked : baked_) {
+		if (baked.map == map) {
+			use(baked);
+			return;
+		}
+	}
 	// Only while the scene is being drawn to the screen, so it can be bound again afterwards.
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (!vfb || !vfb->fbo)
@@ -1673,13 +1701,24 @@ void RemasterGLES::UpdateShadows(Draw::DrawContext *draw, FramebufferManagerComm
 		failed_ = true;
 		return;
 	}
-	if (!shadow_)
-		shadow_ = draw->CreateFramebuffer({ SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 1, 1, 0, true, "remaster_shadow" });
-	if (!shadow_ || !BakeShadowMap(draw, *maps_[activeMap_])) {
+	// A new buffer while there is room, else the one not looked at for the longest.
+	BakedShadow *slot = &baked_[0];
+	for (BakedShadow &baked : baked_) {
+		if (baked.used < slot->used)
+			slot = &baked;
+	}
+	if (!slot->buffer)
+		slot->buffer = draw->CreateFramebuffer({ SHADOW_MAP_SIZE, SHADOW_MAP_SIZE, 1, 1, 0, true, "remaster_shadow" });
+	shadow_ = slot->buffer;
+	slot->map = nullptr;
+	if (!shadow_ || !BakeShadowMap(draw, *map)) {
 		failed_ = true;
 		return;
 	}
-	bakedMap_ = activeMap_;
+	slot->map = map;
+	memcpy(slot->matrix, lightMatrix_, sizeof(slot->matrix));
+	slot->range = shadowRange_;
+	use(*slot);
 
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
@@ -1694,7 +1733,12 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 	SunAxes(right, up, sun);
 	const float *axes[3] = { right, up, sun };
 
+	size_t total = 0;
+	for (const RemasterMapBatch &batch : map.batches)
+		total += batch.vertices.size() / 5;
 	std::vector<float> values[3];
+	for (int k = 0; k < 3; k++)
+		values[k].reserve(total);
 	for (const RemasterMapBatch &batch : map.batches) {
 		for (size_t i = 0; i + 5 <= batch.vertices.size(); i += 5) {
 			for (int k = 0; k < 3; k++)
@@ -1705,10 +1749,12 @@ bool RemasterGLES::BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map
 		return false;
 	float lo[3], hi[3];
 	for (int k = 0; k < 3; k++) {
-		std::sort(values[k].begin(), values[k].end());
 		// Leave out stray far away pieces, which would waste resolution.
 		const size_t cut = k == 2 ? 0 : values[k].size() / 200;
+		// Only those two values are needed: sorting them all made the frame stutter.
+		std::nth_element(values[k].begin(), values[k].begin() + cut, values[k].end());
 		lo[k] = values[k][cut] - 2.0f;
+		std::nth_element(values[k].begin(), values[k].end() - 1 - cut, values[k].end());
 		hi[k] = values[k][values[k].size() - 1 - cut] + 2.0f;
 	}
 
@@ -2879,8 +2925,8 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	const double time = time_now_d();
 	std::vector<float> quads;
 	const bool snow = Snowing();
-	if (snow && roofMap_ != maps_[activeMap_].get())
-		BuildRoofs(*maps_[activeMap_]);
+	if (snow)
+		roofMap_ = maps_[activeMap_].get();
 	const int count = snow ? SNOW_COUNT : DUST_COUNT;
 	// Where they have faded to nothing, near and far: those are not worth drawing.
 	const float farEnd = snow ? 18.0f : 14.0f;
@@ -3047,48 +3093,14 @@ bool RemasterGLES::Snowing() const {
 	return LevelInView() && ActiveMapIs("gr") && (startsWithNoCase(maps_[activeMap_]->name, "hot") || startsWithNoCase(maps_[activeMap_]->name, "hth"));
 }
 
-void RemasterGLES::BuildRoofs(const RemasterMap &map) {
-	roofMap_ = &map;
-	roofX_ = map.lo[0];
-	roofZ_ = map.lo[2];
-	roofWidth_ = std::max(1, std::min(2048, (int)(map.hi[0] - map.lo[0]) + 1));
-	roofDepth_ = std::max(1, std::min(2048, (int)(map.hi[2] - map.lo[2]) + 1));
-	roofs_.assign((size_t)roofWidth_ * roofDepth_, -1e9f);
-	for (const RemasterMapBatch &batch : map.batches) {
-		// Leaves and fences let snow through.
-		if (batch.alphaTest)
-			continue;
-		for (size_t i = 0; i + 15 <= batch.vertices.size(); i += 15) {
-			const float *a = &batch.vertices[i], *b = a + 5, *c = a + 10;
-			const float area = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
-			// Walls cover no ground.
-			if (std::fabs(area) < 0.001f)
-				continue;
-			const int x0 = std::max(0, (int)(std::min({ a[0], b[0], c[0] }) - roofX_));
-			const int x1 = std::min(roofWidth_ - 1, (int)(std::max({ a[0], b[0], c[0] }) - roofX_));
-			const int z0 = std::max(0, (int)(std::min({ a[2], b[2], c[2] }) - roofZ_));
-			const int z1 = std::min(roofDepth_ - 1, (int)(std::max({ a[2], b[2], c[2] }) - roofZ_));
-			for (int z = z0; z <= z1; z++) {
-				for (int x = x0; x <= x1; x++) {
-					const float px = roofX_ + x + 0.5f - a[0], pz = roofZ_ + z + 0.5f - a[2];
-					const float u = (px * (c[2] - a[2]) - pz * (c[0] - a[0])) / area;
-					const float v = (pz * (b[0] - a[0]) - px * (b[2] - a[2])) / area;
-					if (u < 0.0f || v < 0.0f || u + v > 1.0f)
-						continue;
-					const float height = -(a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
-					float &roof = roofs_[(size_t)z * roofWidth_ + x];
-					roof = std::max(roof, height);
-				}
-			}
-		}
-	}
-}
-
 bool RemasterGLES::Sheltered(const float *position) const {
-	const int x = (int)floorf(position[0] - roofX_), z = (int)floorf(position[2] - roofZ_);
-	if (x < 0 || z < 0 || x >= roofWidth_ || z >= roofDepth_)
+	if (!roofMap_ || roofMap_->roofs.empty())
 		return false;
-	return -position[1] < roofs_[(size_t)z * roofWidth_ + x] - 0.3f;
+	const RemasterMap &map = *roofMap_;
+	const int x = (int)floorf(position[0] - map.lo[0]), z = (int)floorf(position[2] - map.lo[2]);
+	if (x < 0 || z < 0 || x >= map.roofWidth || z >= map.roofDepth)
+		return false;
+	return -position[1] < map.roofs[(size_t)z * map.roofWidth + x] - 0.3f;
 }
 
 int RemasterGLES::SkinKind() const {
@@ -3162,8 +3174,7 @@ void RemasterGLES::ApplySkin(Draw::DrawContext *draw, GLRenderManager *render, L
 		}
 		// Indoors it hardly reaches.
 		if (activeMap_ >= 0) {
-			if (roofMap_ != maps_[activeMap_].get())
-				BuildRoofs(*maps_[activeMap_]);
+			roofMap_ = maps_[activeMap_].get();
 			if (Sheltered(modelCenter_))
 				skin[1] *= 0.15f;
 		}

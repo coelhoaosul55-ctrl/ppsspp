@@ -50,6 +50,11 @@ struct RemasterMap {
 	// Bounds of the level, without far away backdrop pieces.
 	float lo[3]{};
 	float hi[3]{};
+	// Height of the highest thing over each unit of ground, from lo (the game's up is -Y).
+	std::vector<float> roofs;
+	int roofWidth = 0;
+	int roofDepth = 0;
+
 	// Is this PSP vertex (float position last) within the level?
 	bool Inside(const void *vertex, int stride) const;
 

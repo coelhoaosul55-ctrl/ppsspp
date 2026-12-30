@@ -15,6 +15,7 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
+#include <cmath>
 #include <algorithm>
 #include <cstring>
 #include <map>
@@ -176,6 +177,41 @@ bool RemasterMap::Inside(const void *vertex, int stride) const {
 			return false;
 	}
 	return true;
+}
+
+// Where is there something overhead? Worked out while loading, as it takes a while for a big level.
+static void BuildRoofs(RemasterMap *map) {
+	map->roofWidth = std::max(1, std::min(2048, (int)(map->hi[0] - map->lo[0]) + 1));
+	map->roofDepth = std::max(1, std::min(2048, (int)(map->hi[2] - map->lo[2]) + 1));
+	map->roofs.assign((size_t)map->roofWidth * map->roofDepth, -1e9f);
+	for (const RemasterMapBatch &batch : map->batches) {
+		// Leaves and fences let snow through.
+		if (batch.alphaTest)
+			continue;
+		for (size_t i = 0; i + 15 <= batch.vertices.size(); i += 15) {
+			const float *a = &batch.vertices[i], *b = a + 5, *c = a + 10;
+			const float area = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+			// Walls cover no ground.
+			if (std::fabs(area) < 0.001f)
+				continue;
+			const int x0 = std::max(0, (int)(std::min({ a[0], b[0], c[0] }) - map->lo[0]));
+			const int x1 = std::min(map->roofWidth - 1, (int)(std::max({ a[0], b[0], c[0] }) - map->lo[0]));
+			const int z0 = std::max(0, (int)(std::min({ a[2], b[2], c[2] }) - map->lo[2]));
+			const int z1 = std::min(map->roofDepth - 1, (int)(std::max({ a[2], b[2], c[2] }) - map->lo[2]));
+			for (int z = z0; z <= z1; z++) {
+				for (int x = x0; x <= x1; x++) {
+					const float px = map->lo[0] + x + 0.5f - a[0], pz = map->lo[2] + z + 0.5f - a[2];
+					const float u = (px * (c[2] - a[2]) - pz * (c[0] - a[0])) / area;
+					const float v = (pz * (b[0] - a[0]) - px * (b[2] - a[2])) / area;
+					if (u < 0.0f || v < 0.0f || u + v > 1.0f)
+						continue;
+					const float height = -(a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
+					float &roof = map->roofs[(size_t)z * map->roofWidth + x];
+					roof = std::max(roof, height);
+				}
+			}
+		}
+	}
 }
 
 bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
@@ -342,5 +378,8 @@ bool ParseRemasterMap(const std::vector<uint8_t> &file, RemasterMap *map) {
 			first = false;
 		}
 	}
-	return !map->keys.empty() && !map->batches.empty();
+	if (map->keys.empty() || map->batches.empty())
+		return false;
+	BuildRoofs(map);
+	return true;
 }

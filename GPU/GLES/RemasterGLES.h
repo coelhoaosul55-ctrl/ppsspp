@@ -123,7 +123,6 @@ private:
 	void CreateNoise(Draw::DrawContext *draw);
 	void ApplySkin(Draw::DrawContext *draw, GLRenderManager *render, LinkedShader *program);
 	// Finds the highest solid surface over every spot of the level, so snow stays out from under roofs.
-	void BuildRoofs(const RemasterMap &map);
 	bool Sheltered(const float *position) const;
 	bool CreateObjects(Draw::DrawContext *draw);
 	void SunDirection(float out[3]) const;
@@ -184,6 +183,16 @@ private:
 	// World position to shadow map texture coordinates and depth, column major.
 	float lightMatrix_[16]{};
 	float shadowRange_ = 1.0f;
+	// The levels whose sun shadow is already baked, such as the ground, an interior and space.
+	struct BakedShadow {
+		const RemasterMap *map;
+		Draw::Framebuffer *buffer;
+		float matrix[16];
+		float range;
+		uint32_t used;
+	};
+	BakedShadow baked_[3]{};
+	uint32_t bakedUses_ = 0;
 	int bakedMap_ = -1;
 
 	// No level files and no Battlefront engine: shadows come from the game's own draws, in camera space.
@@ -229,20 +238,17 @@ private:
 	Draw::Pipeline *dust_ = nullptr;
 	Draw::Pipeline *roll_ = nullptr;
 	Draw::SamplerState *linear_ = nullptr;
-	const RemasterMap *roofMap_ = nullptr;  // The level roofs_ was built from.
-	std::vector<float> roofs_;              // Heights (the game's up is -Y), one per unit of ground.
+	const RemasterMap *roofMap_ = nullptr;  // The level whose roofs are looked up.
 	// Lowest point of the models over each spot of ground, from the last frame: where their feet are.
 	std::unordered_map<uint64_t, float> feet_;
 	float modelCenter_[3]{};                // World position of the model being drawn.
-	int roofWidth_ = 0, roofDepth_ = 0;
-	float roofX_ = 0.0f, roofZ_ = 0.0f;
 	Draw::Texture *noise_ = nullptr;  // Lattice values for the snow and sand patterns.
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
 	Draw::Pipeline *blur_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;
 	Draw::SamplerState *repeat_ = nullptr;
-	Draw::Framebuffer *shadow_ = nullptr;
+	Draw::Framebuffer *shadow_ = nullptr;  // One of baked_.
 	Draw::Framebuffer *copy_ = nullptr;
 	int width_ = 0;
 	int height_ = 0;
