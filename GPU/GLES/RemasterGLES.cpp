@@ -69,6 +69,15 @@ constexpr size_t MAX_LIVE_FLOATS = 240000 * 5;
 // How many triangles may cast before the shadows' reach is drawn in, so that dense places cost about
 // the same as open ones, and how far in it may go.
 constexpr size_t LIVE_BUDGET = 22000;
+// Driving: the wide map is kept, and drawn again after this much way, turn or time.
+constexpr float FAR_KEEP_DISTANCE = 10.0f;
+constexpr float FAR_KEEP_TURN = 0.966f;    // Cosine of 15 degrees.
+constexpr double FAR_KEEP_SECONDS = 2.0;
+// On foot the box of the model shadows stays where it is until it is this far from where it is wanted.
+constexpr float MODEL_KEEP_DISTANCE = 10.0f;
+// Grass beside the road, in world units.
+constexpr int GRASS_TUFTS = 14000;
+constexpr float GRASS_BOX = 56.0f;
 constexpr float LIVE_MIN_REACH = 0.45f;
 // Lowest sun used there. A lower one would put most of the ground in shadow.
 constexpr float LIVE_MIN_ELEVATION = 20.0f;
@@ -85,7 +94,7 @@ constexpr float DUST_RADIUS = 0.04f;
 constexpr int RAIN_COUNT = 2600;
 constexpr float RAIN_BOX = 36.0f;
 constexpr float RAIN_SPEED = 16.0f;    // Units per second.
-constexpr float RAIN_STREAK = 0.05f;   // Seconds of its fall that a streak shows.
+constexpr float RAIN_STREAK = 0.06f;   // Seconds of its fall that a streak shows.
 constexpr int SPLASH_COUNT = 420;      // On the ground, at spots that stay put in the world.
 constexpr int CAR_SPLASH_COUNT = 24;   // On the car, which travels with the camera.
 constexpr float SPLASH_BOX = 26.0f;
@@ -381,8 +390,8 @@ out vec4 fragColor;
 void main() {
   // The corners of the square show nothing: leave before reading any texture.
   float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
-  // Rain (color.a of 2) is a hard line instead, fainter along its tail.
-  if (u_color.a > 1.5) round = v_corner.y < 0.0 ? 1.0 : 0.5;
+  // Rain (color.a of 2) is a streak instead: soft at the sides, fading out along its tail.
+  if (u_color.a > 1.5) round = (1.0 - smoothstep(0.15, 1.0, abs(v_corner.x))) * clamp((0.75 - v_corner.y) / 1.1, 0.0, 1.0);
   if (round <= 0.0) discard;
   float d = texture(s_depth, v_uv).r;
   float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
@@ -597,8 +606,8 @@ void main() {
 }
 )";
 
-// A little pixel drawing in four steps, hard-edged like the game's own effects: a column where the drop
-// hits, a crown, drops falling back and what is left of the ring. -y of the corner is up.
+// Soft like the game's own particle textures: a faint flat ring and a little crown of droplets that rises,
+// opens and falls back. -y of the corner is up.
 const char *const splashFsSource = R"(
 uniform vec4 u_color;
 in vec2 v_corner;
@@ -606,20 +615,132 @@ in float v_age;
 in float v_shape;
 in float v_alpha;
 out vec4 fragColor;
-const int solid[24] = int[24](0, 0, 0, 16, 16, 16, 0, 4, 0, 40, 68, 56, 2, 0, 0, 128, 2, 0, 0, 0, 0, 0, 0, 0);
-const int faint[24] = int[24](0, 0, 16, 0, 0, 40, 0, 64, 0, 0, 0, 68, 128, 16, 0, 2, 128, 124, 0, 0, 257, 0, 130, 124);
 void main() {
-  int column = int(clamp((v_corner.x * 0.5 + 0.5) * 9.0, 0.0, 8.0));
-  int row = int(clamp((v_corner.y * 0.5 + 0.5) * 6.0, 0.0, 5.0));
-  // Every other one the other way round, so they are not all alike.
-  if (mod(v_shape, 2.0) >= 1.0) column = 8 - column;
-  int at = int(clamp(v_age * 4.0, 0.0, 3.0)) * 6 + row;
-  float there = float((solid[at] >> column) & 1) + 0.5 * float((faint[at] >> column) & 1);
-  float alpha = there * v_alpha * u_color.a;
-  if (alpha <= 0.0) discard;
+  // The spot is at the bottom of the square.
+  vec2 p = vec2(v_corner.x, v_corner.y - 0.7);
+  float ring = 1.0 - smoothstep(0.0, 0.35, abs(length(vec2(p.x, p.y * 3.2)) - 0.2 - 0.6 * v_age));
+  float thrown = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float k = fract(sin(v_shape * 12.9898 + float(i) * 78.233) * 43758.5453);
+    float side = (float(i) - 2.0) * 0.2 + (k - 0.5) * 0.25;
+    float up = (1.0 + 1.6 * k) * v_age * (1.0 - v_age);
+    vec2 away = p - vec2(side * (0.35 + 1.2 * v_age), -up * 1.8);
+    // Each is a short stroke along its way.
+    vec2 along = normalize(vec2(side, -(1.0 + 1.6 * k) * (1.0 - 2.0 * v_age) * 1.8));
+    float t = dot(away, along);
+    float off = length(vec2(away.x * along.y - away.y * along.x, t * 0.45));
+    thrown = max(thrown, 1.0 - smoothstep(0.02, 0.17, off));
+  }
+  float alpha = max(ring * 0.4, thrown * 0.85) * (1.0 - v_age * v_age) * v_alpha * u_color.a;
+  if (alpha <= 0.004) discard;
   fragColor = vec4(u_color.rgb, alpha);
 }
 )";
+
+// Grass: tufts of thin blades at spots that stay put in the world. Each finds the ground under it in the
+// depth of the finished scene, and takes its color from it. Only green ground near the height of the road.
+const char *const grassVsSource = R"(
+uniform highp sampler2D s_depth;
+uniform sampler2D s_color;
+uniform vec4 u_zrow, u_vpz, u_proj, u_screen, u_region, u_up, u_east, u_north, u_at;
+in vec3 a_position;  // where in the square, and a number of its own
+in vec2 a_texcoord0; // -1, 0 or 1 across the blade with which blade it is packed in, and 1 at the tip
+out vec3 v_color;
+out float v_far;
+
+vec3 positionAt(vec2 at, float d) {
+  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
+  float z = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
+  float w = u_zrow.z * z + u_zrow.w;
+  vec2 ndc = at * u_screen.xz + u_screen.yw;
+  return vec3((ndc * w - u_proj.zw * z) / u_proj.xy, z);
+}
+
+vec2 screenAt(vec3 p) {
+  float w = u_zrow.z * p.z + u_zrow.w;
+  return ((u_proj.xy * p.xy + u_proj.zw * p.z) / w - u_screen.yw) / u_screen.xz;
+}
+
+void main() {
+  float blade = floor((a_texcoord0.x + 2.0) / 4.0);
+  float side = a_texcoord0.x - blade * 4.0;
+  vec2 spot = mod(a_position.xy * GRASS_BOX - u_at.xy - u_at.zw + 0.5 * GRASS_BOX, GRASS_BOX) - 0.5 * GRASS_BOX + u_at.zw;
+  float height = u_up.w;
+  vec3 root = vec3(0.0), ground = vec3(0.0);
+  vec2 at = vec2(0.0);
+  bool there = true;
+  // Up or down to the ground that is really there, which takes two looks.
+  for (int i = 0; i < 3; i++) {
+    root = u_east.xyz * spot.x + u_north.xyz * spot.y + u_up.xyz * height;
+    at = screenAt(root);
+    there = root.z < -1.0 && at.x > 0.0 && at.x < 1.0 && at.y > 0.0 && at.y < 1.0;
+    if (!there) break;
+    float d = texture(s_depth, at * u_region.xy).r;
+    there = d * 65536.0 >= 2.0;
+    ground = positionAt(at, d);
+    height = clamp(dot(ground, u_up.xyz), u_up.w - 1.2, u_up.w + 1.2);
+  }
+  float far = -root.z;
+  there = there && length(ground - root) < 0.35 + 0.02 * far;
+  vec3 c = there ? texture(s_color, at * u_region.xy).rgb : vec3(0.0);
+  float green = c.g - max(c.r * 0.98, c.b);
+  there = there && green > 0.022 && c.g > c.b * 1.1 && c.g < 0.72;
+  float fade = 1.0 - smoothstep(32.0, 46.0, far);
+  float own = fract(a_position.z * 7.31 + blade * 0.37);
+  float tall = (0.24 + 0.24 * own) * fade;
+  // The blades of a tuft stand a little apart and lean their own ways.
+  float turn = own * 6.2832 + blade * 2.1;
+  vec3 aside = u_east.xyz * cos(turn) + u_north.xyz * sin(turn);
+  vec3 p = root + aside * 0.09 * blade;
+  if (a_texcoord0.y > 0.5) p += u_up.xyz * tall + aside * tall * 0.4;
+  // Wider far off, or they would be thinner than a pixel.
+  else p += vec3(side * max(0.035, far * 0.0022), 0.0, 0.0);
+  float tone = 0.82 + 0.4 * fract(a_position.z * 31.0 + blade * 0.61);
+  v_color = c * tone * mix(0.7, 1.35, a_texcoord0.y) * vec3(1.0, 1.04, 0.9);
+  v_far = far;
+  gl_Position = there && fade > 0.0 ? vec4(screenAt(p) * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}
+)";
+
+const char *const grassFsSource = R"(
+uniform highp sampler2D s_depth;
+uniform vec4 u_zrow, u_vpz;
+in vec3 v_color;
+in float v_far;
+out vec4 fragColor;
+void main() {
+  float d = texture(s_depth, gl_FragCoord.xy / vec2(textureSize(s_depth, 0))).r;
+  float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
+  float z = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
+  // Behind the car, a trunk or a wall.
+  if (d * 65536.0 >= 2.0 && -z < v_far - 0.7) discard;
+  fragColor = vec4(v_color, 1.0);
+}
+)";
+
+struct GrassUB {
+	float zrow[4];
+	float vpz[4];
+	float proj[4];
+	float screen[4];
+	float region[4];
+	float up[4];    // world up in camera space, and the height of the road along it
+	float east[4];
+	float north[4];
+	float at[4];    // the camera over the ground, and the middle of the square ahead of it
+};
+
+const UniformBufferDesc grassUBDesc{ sizeof(GrassUB), {
+	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(GrassUB, zrow) },
+	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(GrassUB, vpz) },
+	{ "u_proj", -1, 2, UniformType::FLOAT4, offsetof(GrassUB, proj) },
+	{ "u_screen", -1, 3, UniformType::FLOAT4, offsetof(GrassUB, screen) },
+	{ "u_region", -1, 4, UniformType::FLOAT4, offsetof(GrassUB, region) },
+	{ "u_up", -1, 5, UniformType::FLOAT4, offsetof(GrassUB, up) },
+	{ "u_east", -1, 6, UniformType::FLOAT4, offsetof(GrassUB, east) },
+	{ "u_north", -1, 7, UniformType::FLOAT4, offsetof(GrassUB, north) },
+	{ "u_at", -1, 8, UniformType::FLOAT4, offsetof(GrassUB, at) },
+} };
 
 struct SplashUB {
 	float zrow[4];
@@ -860,6 +981,19 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 	groundVs->Release();
 	groundFs->Release();
 
+	std::string grassVsFull = std::string("#define GRASS_BOX ") + std::to_string((int)GRASS_BOX) + ".0\n" + grassVsSource;
+	ShaderModule *grassVs = compile(ShaderStage::Vertex, grassVsFull.c_str(), "remaster_grass_vs");
+	ShaderModule *grassFs = compile(ShaderStage::Fragment, grassFsSource, "remaster_grass_fs");
+	if (grassVs && grassFs) {
+		static const SamplerDef grassSamplers[] = { { 0, "s_depth" }, { 1, "s_color" } };
+		BlendState *opaque = draw->CreateBlendState({ false, 0x7 });
+		PipelineDesc grassDesc{ Primitive::TRIANGLE_LIST, { grassVs, grassFs }, casterLayout, noDepth, opaque, raster, &grassUBDesc, grassSamplers };
+		grass_ = draw->CreateGraphicsPipeline(grassDesc, "remaster_grass");
+		opaque->Release();
+		grassVs->Release();
+		grassFs->Release();
+	}
+
 	SamplerStateDesc sampler{};
 	sampler.magFilter = TextureFilter::NEAREST;
 	sampler.minFilter = TextureFilter::NEAREST;
@@ -895,6 +1029,9 @@ void RemasterGLES::DeviceLost() {
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (weather_) { weather_->Release(); weather_ = nullptr; }
 	if (splash_) { splash_->Release(); splash_ = nullptr; }
+	if (grass_) { grass_->Release(); grass_ = nullptr; }
+	if (grassBuffer_) { grassBuffer_->Release(); grassBuffer_ = nullptr; }
+	farValid_ = false;
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
@@ -1077,6 +1214,9 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		const bool level = !generic_ && LevelInView();
 		if (sceneDraws_ >= (level ? MIN_LEVEL_DRAWS : MIN_SCENE_DRAWS)) {
 			// Before the blur, so the shadows soften with what they fall on.
+			// Where the camera is, before anything is placed by it.
+			if (driving_)
+				UpdateDriving();
 			if (generic_)
 				ApplyLiveShadows(draw, fbman);
 			if (driving_) {
@@ -1086,7 +1226,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 					carLowNow_[k] = 1000.0f;
 					carHighNow_[k] = -1000.0f;
 				}
-				UpdateDriving();
+				ApplyGrass(draw, fbman);
 				ApplyRain(draw, fbman);
 			}
 			// In space everything is far away, and the blur would swallow the stars.
@@ -1641,8 +1781,16 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 	// Center the box some way ahead of the camera, which looks along -Z of the view.
 	float center[3];
 	for (int i = 0; i < 3; i++)
-		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.2f;
+		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.1f;
 	const float *axes[3] = { right, up, sun };
+	// The box stays where it is until the player has gone some way, rather than sliding with the camera.
+	float way = 0.0f;
+	for (int i = 0; i < 3; i++)
+		way += (center[i] - boxAnchor_[i]) * (center[i] - boxAnchor_[i]);
+	if (way > MODEL_KEEP_DISTANCE * MODEL_KEEP_DISTANCE)
+		memcpy(boxAnchor_, center, sizeof(boxAnchor_));
+	else
+		memcpy(center, boxAnchor_, sizeof(center));
 	const float half[3] = { MODEL_SHADOW_AREA * 0.5f, MODEL_SHADOW_AREA * 0.5f, 80.0f };
 	float lo[3], hi[3];
 	for (int k = 0; k < 3; k++) {
@@ -2359,6 +2507,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	if (!alphaRef)
 		texture = nullptr;
 	const size_t start = casters_.size() / 5;
+	bool moves = false;
 	if (casters_.size() >= MAX_LIVE_FLOATS)
 		return;
 	int lower, upper;
@@ -2391,6 +2540,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		// The camera falling back is not the car driving.
 		seen.p[2] += back;
 		seenNow_.push_back({ key, seen });
+		moves = std::binary_search(movers_.begin(), movers_.end(), key);
 		// What is small and sits right in front of the camera is the car being driven.
 		float low[3], high[3];
 		memcpy(low, scratch_.data(), sizeof(low));
@@ -2433,8 +2583,8 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	}
 	if (casters_.size() / 5 == start)
 		return;
-	if (casterBatches_.empty() || casterBatches_.back().texture != texture || casterBatches_.back().alphaRef != alphaRef)
-		casterBatches_.push_back({ start, texture, alphaRef });
+	if (casterBatches_.empty() || casterBatches_.back().texture != texture || casterBatches_.back().alphaRef != alphaRef || casterBatches_.back().moves != moves)
+		casterBatches_.push_back({ start, texture, alphaRef, moves });
 }
 
 // Follows the camera from how what stands still seems to move, as some games move their origin around.
@@ -2460,13 +2610,41 @@ void RemasterGLES::UpdateDriving() {
 			moves[i].push_back(Dot(&viewBefore_[i * 3], before->second.p) - Dot(&view_[i * 3], seen.second.p));
 	}
 	float move[3]{};
-	if (moves[0].size() >= 6) {
+	const bool enough = moves[0].size() >= 6;
+	if (enough) {
 		for (int i = 0; i < 3; i++) {
 			std::nth_element(moves[i].begin(), moves[i].begin() + moves[i].size() / 2, moves[i].end());
 			move[i] = moves[i][moves[i].size() / 2];
 		}
 	}
 	const bool plausible = Dot(move, move) < 8.0f * 8.0f;
+	// The camera jumped, or nothing is as it was: what was kept is of another place.
+	if (!enough || !plausible)
+		farValid_ = false;
+	// What goes some other way than the rest is moving by itself. Models drawn more than once cannot be told
+	// apart, and count as still.
+	moversNow_.clear();
+	if (enough && plausible) {
+		for (size_t i = 0; i < seenNow_.size(); i++) {
+			const auto &seen = seenNow_[i];
+			if ((i > 0 && seenNow_[i - 1].first == seen.first) || (i + 1 < seenNow_.size() && seenNow_[i + 1].first == seen.first))
+				continue;
+			const auto before = std::lower_bound(seenBefore_.begin(), seenBefore_.end(), seen, byKey);
+			if (before == seenBefore_.end() || before->first != seen.first || (before + 1 != seenBefore_.end() && (before + 1)->first == seen.first))
+				continue;
+			float off = 0.0f;
+			for (int k = 0; k < 3; k++) {
+				const float d = Dot(&viewBefore_[k * 3], before->second.p) - Dot(&view_[k * 3], seen.second.p) - move[k];
+				off += d * d;
+			}
+			if (off > 0.15f * 0.15f)
+				moversNow_.push_back(seen.first);
+		}
+	}
+	// Something that just set off may be standing in the kept map.
+	if (!std::includes(movers_.begin(), movers_.end(), moversNow_.begin(), moversNow_.end()))
+		farValid_ = false;
+	movers_.swap(moversNow_);
 	float speed = 0.0f, turn = 0.0f;
 	if (dt > 0.001f && plausible) {
 		for (int i = 0; i < 3; i++)
@@ -2496,6 +2674,91 @@ void RemasterGLES::UpdateDriving() {
 		wet_ = overcast ? 1.0f : 0.0f;
 	else
 		wet_ = std::max(0.0f, std::min(wet_ + (overcast ? dt : -dt) * 0.5f, 1.0f));
+}
+
+bool RemasterGLES::ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+	using namespace Draw;
+	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
+	if (failed_ || !grass_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
+		return false;
+	// The road is found from the car.
+	if (carLow_[0] > carHigh_[0])
+		return false;
+	int w, h;
+	float scale;
+	if (!PrepareCopy(draw, vfb, &w, &h, &scale))
+		return false;
+	constexpr int VERTICES = GRASS_TUFTS * 6;
+	if (!grassBuffer_) {
+		std::vector<float> blades;
+		blades.reserve((size_t)VERTICES * 5);
+		u32 seed = 3;
+		auto next = [&seed]() {
+			seed = seed * 1664525u + 1013904223u;
+			return (float)(seed >> 8) / 16777216.0f;
+		};
+		for (int i = 0; i < GRASS_TUFTS; i++) {
+			const float x = next(), y = next(), own = next();
+			for (int blade = 0; blade < 2; blade++) {
+				const float corners[3][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 0.0f, 1.0f } };
+				for (const auto &c : corners) {
+					const float vertex[5] = { x, y, own, c[0] + 4.0f * blade, c[1] };
+					blades.insert(blades.end(), vertex, vertex + 5);
+				}
+			}
+		}
+		grassBuffer_ = draw->CreateBuffer(blades.size() * sizeof(float), BufferUsageFlag::VERTEXDATA);
+		draw->UpdateBuffer(grassBuffer_, (const uint8_t *)blades.data(), 0, blades.size() * sizeof(float), UPDATE_DISCARD);
+	}
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
+	const float regionW = std::min((float)w, vfb->width * scale);
+	const float regionH = std::min((float)h, vfb->height * scale);
+
+	int axis = 0;
+	for (int k = 1; k < 3; k++) {
+		if (std::fabs(view_[k * 3 + 1]) > std::fabs(view_[axis * 3 + 1]))
+			axis = k;
+	}
+	const int east = (axis + 1) % 3, north = (axis + 2) % 3;
+	const float sign = view_[axis * 3 + 1] < 0.0f ? -1.0f : 1.0f;
+
+	GrassUB ub{};
+	ub.zrow[0] = proj_[10]; ub.zrow[1] = proj_[14]; ub.zrow[2] = proj_[11]; ub.zrow[3] = proj_[15];
+	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
+	ub.proj[0] = proj_[0]; ub.proj[1] = proj_[5]; ub.proj[2] = proj_[8]; ub.proj[3] = proj_[9];
+	ub.screen[0] = vfb->width / vpXScale_; ub.screen[1] = (offsetX_ - vpXCenter_) / vpXScale_;
+	ub.screen[2] = vfb->height / vpYScale_; ub.screen[3] = (offsetY_ - vpYCenter_) / vpYScale_;
+	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
+	for (int i = 0; i < 3; i++) {
+		ub.up[i] = sign * view_[axis * 3 + i];
+		ub.east[i] = view_[east * 3 + i];
+		ub.north[i] = view_[north * 3 + i];
+	}
+	ub.up[3] = ub.up[0] * (carLow_[0] + carHigh_[0]) * 0.5f + ub.up[1] * carLow_[1] + ub.up[2] * (carLow_[2] + carHigh_[2]) * 0.5f;
+	ub.at[0] = (float)fmod(travel_[east], (double)GRASS_BOX);
+	ub.at[1] = (float)fmod(travel_[north], (double)GRASS_BOX);
+	ub.at[2] = -view_[east * 3 + 2] * GRASS_BOX * 0.4f;
+	ub.at[3] = -view_[north * 3 + 2] * GRASS_BOX * 0.4f;
+
+	draw->BindFramebufferAsRenderTarget(vfb->fbo, { RPAction::KEEP, RPAction::KEEP, RPAction::KEEP }, "remaster_grass");
+	draw->SetViewport({ 0.0f, 0.0f, regionW, regionH, 0.0f, 1.0f });
+	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
+	draw->BindPipeline(grass_);
+	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
+	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
+	draw->BindSamplerStates(0, 1, &nearest_);
+	draw->BindSamplerStates(1, 1, &nearest_);
+	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
+	draw->BindVertexBuffer(grassBuffer_, 0);
+	draw->Draw(VERTICES, 0);
+
+	draw->BindTexture(1, nullptr);
+	draw->BindTexture(0, nullptr);
+	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
+	fbman->RebindFramebuffer("after remaster grass");
+	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
+	return true;
 }
 
 // Wet ground first, then the drops in the air and their splashes.
@@ -2621,7 +2884,7 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 	memcpy(splash.vpz, ub.vpz, sizeof(splash.vpz));
 	memcpy(splash.region, ub.region, sizeof(splash.region));
 	memcpy(splash.color, tint, sizeof(tint));
-	splash.color[3] = 0.8f * wet_;
+	splash.color[3] = 0.7f * wet_;
 	draw->BindPipeline(splash_);
 	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
 	draw->BindSamplerStates(0, 1, &nearest_);
@@ -2671,7 +2934,7 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 		dx /= length;
 		dy /= length;
 		// Nearer drops are thicker.
-		const float half = std::max(0.5f, std::min(8.0f / -head[2], 1.0f));
+		const float half = std::max(0.9f, std::min(14.0f / -head[2], 1.8f));
 		for (const auto &c : corners) {
 			const float along = (c[1] + 1.0f) * 0.5f;
 			const float sx = ax + (bx - ax) * along - dy * c[0] * half;
@@ -2688,7 +2951,7 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 		memcpy(drops.color, tint, sizeof(tint));
 		drops.color[3] = 2.0f;
 		drops.range[0] = RAIN_BOX * 0.35f; drops.range[1] = RAIN_BOX * 0.5f;
-		drops.range[2] = 0.4f * wet_; drops.range[3] = 0.55f * wet_;
+		drops.range[2] = 0.45f * wet_; drops.range[3] = 0.6f * wet_;
 		draw->BindPipeline(dust_);
 		draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
 		draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
@@ -2829,6 +3092,23 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	float light[2][16];
 	float depths[2];
 	const size_t total = casters.size() / 5;
+	// Where the camera is in the world, as far as driving lets us know. The view may be pulled back from
+	// where the game has it.
+	const float back = proj_[11] < 0.0f ? gstate_c.cameraPullback : -gstate_c.cameraPullback;
+	double camera[3]{};
+	for (int i = 0; i < 3; i++)
+		camera[i] = travel_[i] + view_[i * 3 + 2] * back;
+	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
+	bool drawFar = true;
+	if (driving_ && farValid_) {
+		double way = 0.0;
+		float facing = 0.0f;
+		for (int i = 0; i < 3; i++) {
+			way += (camera[i] - farCamera_[i]) * (camera[i] - farCamera_[i]);
+			facing += view_[i * 3 + 2] * farView_[i * 3 + 2];
+		}
+		drawFar = way > FAR_KEEP_DISTANCE * FAR_KEEP_DISTANCE || facing < FAR_KEEP_TURN || now - farTime_ > FAR_KEEP_SECONDS;
+	}
 	// Each map gets only what it needs: the sharp one what reaches into its box, the wide one what
 	// reaches out of it, since ground inside that box is shaded from the sharp map. Both are gathered
 	// by texture, so that what can be drawn in one go is.
@@ -2883,7 +3163,8 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 					memcpy(nearOut, t, 15 * sizeof(float));
 					nearOut += 15;
 				}
-				if ((minX < -inner || maxX > inner || minY < -inner || maxY > inner) && (maxX - minX >= speck || maxY - minY >= speck)) {
+				// While the wide map is kept, what moves stays out of it.
+				if (drawFar && !(driving_ && batches[b].moves) && (minX < -inner || maxX > inner || minY < -inner || maxY > inner) && (maxX - minX >= speck || maxY - minY >= speck)) {
 					memcpy(wideOut, t, 15 * sizeof(float));
 					wideOut += 15;
 				}
@@ -2892,7 +3173,7 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 			close(1, wideFrom, batches[b]);
 		}
 	}
-	for (int m = 0; m < 2; m++) {
+	for (int m = 0; m < (drawFar ? 2 : 1); m++) {
 		const float center[3] = { 0.0f, 0.0f, -areas[m] * 0.4f };
 		const float half[3] = { areas[m] * 0.5f, areas[m] * 0.5f, areas[m] };
 		float lo[3], hi[3];
@@ -2925,6 +3206,35 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 			for (size_t first = begin; first < end; first += 6000)
 				draw->DrawUP(&source[first * 5], (int)std::min(end - first, (size_t)6000));
 		}
+	}
+
+	if (drawFar) {
+		memcpy(farLight_, light[1], sizeof(farLight_));
+		memcpy(farView_, view_, sizeof(farView_));
+		memcpy(farCamera_, camera, sizeof(farCamera_));
+		farDepth_ = depths[1];
+		farTime_ = now;
+		farValid_ = driving_;
+	} else {
+		// From this frame's camera space to that of the frame the map was drawn in, then into the map.
+		float step[16]{};
+		for (int k = 0; k < 3; k++) {
+			for (int j = 0; j < 3; j++) {
+				for (int i = 0; i < 3; i++)
+					step[j * 4 + k] += farView_[i * 3 + k] * view_[i * 3 + j];
+			}
+			for (int i = 0; i < 3; i++)
+				step[12 + k] += farView_[i * 3 + k] * (float)(camera[i] - farCamera_[i]);
+		}
+		step[15] = 1.0f;
+		for (int col = 0; col < 4; col++) {
+			for (int row = 0; row < 4; row++) {
+				light[1][col * 4 + row] = 0.0f;
+				for (int k = 0; k < 4; k++)
+					light[1][col * 4 + row] += farLight_[k * 4 + row] * step[col * 4 + k];
+			}
+		}
+		depths[1] = farDepth_;
 	}
 
 	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");

@@ -75,6 +75,7 @@ private:
 		size_t first;  // In vertices.
 		GLRTexture *texture;
 		float alphaRef;
+		bool moves;    // Something going its own way, such as traffic.
 	};
 
 	void LoadMaps();
@@ -209,6 +210,18 @@ private:
 	// A driving game: what rain and the hand-held camera need.
 	void UpdateDriving();
 	bool ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	bool ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	Draw::Pipeline *grass_ = nullptr;
+	Draw::Buffer *grassBuffer_ = nullptr;
+	// The wide shadow map as it was last drawn, to be looked into from later frames.
+	bool farValid_ = false;
+	float farLight_[16]{};
+	float farView_[12]{};
+	double farCamera_[3]{};
+	double farTime_ = 0.0;
+	float farDepth_ = 1.0f;
+	std::vector<uint64_t> movers_, moversNow_;  // Models that move by themselves, sorted.
+	float boxAnchor_[3]{};  // The middle of the model shadows' box, in the world.
 	void UpdateHandheld();
 	struct Seen {
 		float p[3];
