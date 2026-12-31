@@ -467,6 +467,7 @@ constexpr int SHADOW_BIAS = 85;
 constexpr int SHADOW_MAP_SIZE = 4096;
 constexpr int MODEL_SHADOW = 100;
 constexpr int RELIEF = 20;          // Scenery.
+constexpr float RELIEF_REACH = 70.0f;  // World units. The distance blur has taken over by then.
 constexpr int LIGHTS = 130;
 constexpr int LIGHT_RADIUS = 8;     // World units.
 constexpr int DOF = 80;
@@ -1655,7 +1656,9 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 		extra[3] = 1.0f;
 	}
 	render->SetUniformF(&program->u_remExtra, 4, extra);
-	render->SetUniformF(&program->u_remViewSun, 4, viewSun);
+	// The fourth number is only for the relief: the sun's direction is used without it below.
+	const float reliefSun[4] = { viewSun[0], viewSun[1], viewSun[2], RELIEF_REACH };
+	render->SetUniformF(&program->u_remViewSun, 4, reliefSun);
 	if (count > 0) {
 		render->SetUniformM4x4(&program->u_remLightPos, lightPos);
 		render->SetUniformM4x4(&program->u_remLightCol, lightCol);
