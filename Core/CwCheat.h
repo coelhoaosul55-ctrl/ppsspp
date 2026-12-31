@@ -39,6 +39,10 @@ struct CheatCode {
 	std::string name;
 	std::vector<CheatLine> lines;
 	CheatCodeFormat format = CheatCodeFormat::CwCheat;
+	// How often to apply it, from a _R line. 0 = the refresh interval in the settings.
+	int intervalMs = 0;
+	// When it's due next, in emulated time.
+	u64 nextRunUs = 0;
 };
 
 struct CheatFileInfo {
@@ -99,6 +103,10 @@ public:
 		return filename_;
 	}
 	void Run();
+	// Runs the cheats that are due, for when some of them have an interval of their own.
+	void RunDue(u64 nowUs, int defaultMs);
+	// The shortest interval any cheat needs: how often RunDue has to be called.
+	int TickMs(int defaultMs) const;
 	bool HasCheats();
 	// Replaces the parsed cheats, for tests.
 	void SetCheats(const std::vector<CheatCode> &cheats) {
@@ -116,6 +124,7 @@ public:
 private:
 	void InvalidateICache(u32 addr, int size) const;
 
+	void RunCheat(CheatCode &cheat);
 	void ExecuteOp(const CheatOperation &op, const CheatCode &cheat, size_t &i);
 	inline void ApplyMemoryOperator(const CheatOperation &op, uint32_t(*oper)(uint32_t, uint32_t));
 	inline bool TestIf(const CheatOperation &op, bool(*oper)(int a, int b)) const;
@@ -158,6 +167,7 @@ protected:
 	std::vector<CheatFileInfo> cheatInfo_;
 	std::vector<CheatCode> cheats_;
 	std::vector<CheatLine> pendingLines_;
+	int pendingIntervalMs_ = 0;
 	CheatCodeFormat pendingFormat_ = CheatCodeFormat::CwCheat;
 	CheatFileInfo lastCheatInfo_;
 	bool gameEnabled_ = true;

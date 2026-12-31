@@ -98,8 +98,10 @@ bool CheatFileParser::Parse() {
 void CheatFileParser::Flush() {
 	if (!pendingLines_.empty()) {
 		cheats_.push_back(CheatCode{lastCheatInfo_.name, pendingLines_, pendingFormat_});
+		cheats_.back().intervalMs = pendingIntervalMs_;
 		pendingLines_.clear();
 	}
+	pendingIntervalMs_ = 0;
 	FlushCheatInfo();
 }
 
@@ -175,6 +177,18 @@ void CheatFileParser::ParseLine(const std::string &line, int lineNumber) {
 		// PSPAR data line (TempAR's name for it).
 		ParseDataLine(line.substr(2), lineNumber, CheatCodeFormat::PSPAR);
 		return;
+
+	case 'R':
+	{
+		// How often to apply this cheat, in milliseconds: "_R 200".
+		int ms = 0;
+		if (sscanf(line.c_str() + 2, "%d", &ms) != 1 || ms < 1) {
+			AddError("expecting a number of milliseconds", lineNumber);
+			return;
+		}
+		pendingIntervalMs_ = ms;
+		return;
+	}
 
 	case 'N':
 		// TempAR's own extensions to the PSPAR code types.
@@ -258,11 +272,11 @@ static void __CheatStart() {
 }
 
 static int GetRefreshMs() {
-	int refresh = g_Config.iCwCheatRefreshIntervalMs;
 	if (!cheatsEnabled) {
-		refresh = 1000;
+		return 1000;
 	}
-	return refresh;
+	const int refresh = g_Config.iCwCheatRefreshIntervalMs;
+	return cheatEngine ? cheatEngine->TickMs(refresh) : refresh;
 }
 
 void __CheatInit() {
@@ -332,7 +346,7 @@ void hleCheat(u64 userdata, int cyclesLate) {
 		cheatEngine->ParseCheats();
 		g_Config.bReloadCheats = false;
 	}
-	cheatEngine->Run();
+	cheatEngine->RunDue(CoreTiming::GetGlobalTimeUs(), g_Config.iCwCheatRefreshIntervalMs);
 }
 
 CWCheatEngine::CWCheatEngine(std::string_view gameID) : gameID_(gameID) {
@@ -1487,20 +1501,63 @@ void CWCheatEngine::Run() {
 	}
 
 	for (CheatCode &cheat : cheats_) {
-		if (cheat.format == CheatCodeFormat::PSPAR) {
-			RunPSPAR(cheat);
+		RunCheat(cheat);
+	}
+}
+
+int CWCheatEngine::TickMs(int defaultMs) const {
+	int tick = 0;
+	for (const CheatCode &cheat : cheats_) {
+		const int ms = cheat.intervalMs > 0 ? cheat.intervalMs : defaultMs;
+		tick = tick == 0 ? ms : std::min(tick, ms);
+	}
+	return tick > 0 ? tick : defaultMs;
+}
+
+void CWCheatEngine::RunDue(u64 nowUs, int defaultMs) {
+	const bool timed = std::any_of(cheats_.begin(), cheats_.end(), [](const CheatCode &cheat) {
+		return cheat.intervalMs > 0;
+	});
+	if (!timed) {
+		Run();
+		return;
+	}
+	if (Achievements::HardcoreModeActive()) {
+		return;
+	}
+	for (CheatCode &cheat : cheats_) {
+		const u64 interval = (u64)std::max(1, cheat.intervalMs > 0 ? cheat.intervalMs : defaultMs) * 1000;
+		// Loading a state can take the clock back.
+		if (cheat.nextRunUs > nowUs + interval) {
+			cheat.nextRunUs = 0;
+		}
+		// Half a millisecond of slack, for an event that comes a touch early.
+		if (nowUs + 500 < cheat.nextRunUs) {
 			continue;
 		}
+		// Counting from when it was due keeps the average right.
+		cheat.nextRunUs += interval;
+		if (cheat.nextRunUs <= nowUs) {
+			cheat.nextRunUs = nowUs + interval;
+		}
+		RunCheat(cheat);
+	}
+}
 
-		// InterpretNextOp and ExecuteOp move i.
-		for (size_t i = 0; i < cheat.lines.size(); ) {
-			const size_t start = i;
-			CheatOperation op = InterpretNextCwCheat(cheat, i);
-			ExecuteOp(op, cheat, i);
-			// A skip count near 2^32 wraps i on 32-bit hosts, which would run the same code forever.
-			if (i <= start) {
-				break;
-			}
+void CWCheatEngine::RunCheat(CheatCode &cheat) {
+	if (cheat.format == CheatCodeFormat::PSPAR) {
+		RunPSPAR(cheat);
+		return;
+	}
+
+	// InterpretNextOp and ExecuteOp move i.
+	for (size_t i = 0; i < cheat.lines.size(); ) {
+		const size_t start = i;
+		CheatOperation op = InterpretNextCwCheat(cheat, i);
+		ExecuteOp(op, cheat, i);
+		// A skip count near 2^32 wraps i on 32-bit hosts, which would run the same code forever.
+		if (i <= start) {
+			break;
 		}
 	}
 }

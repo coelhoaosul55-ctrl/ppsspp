@@ -214,6 +214,32 @@ static bool TestCheatParseErrors() {
 	return true;
 }
 
+// A _R line gives one cheat an interval of its own.
+static bool TestCheatIntervals() {
+	const Path filename = UnitTestTempPath("unittest_cheats_interval.ini");
+	const char *content = "_S TEST00000\n_C1 Fast\n_R 20\n_L 0x20002000 0x00000001\n_C1 Usual\n_L 0x20002004 0x00000001\n_C1 Slow\n_L 0x20002008 0x00000001\n_R 500\n";
+	if (!File::WriteStringToFile(true, content, filename)) {
+		return false;
+	}
+	bool parsed;
+	std::vector<CheatCode> cheats;
+	{
+		CheatFileParser parser(filename, "TEST00000");
+		parsed = parser.Parse();
+		cheats = parser.GetCheats();
+	}
+	File::Delete(filename);
+	EXPECT_TRUE(parsed);
+	EXPECT_EQ_INT((int)cheats.size(), 3);
+	EXPECT_EQ_INT(cheats[0].intervalMs, 20);
+	EXPECT_EQ_INT(cheats[1].intervalMs, 0);
+	EXPECT_EQ_INT(cheats[2].intervalMs, 500);
+	CWCheatEngine engine("TEST00000");
+	engine.SetCheats(cheats);
+	EXPECT_EQ_INT(engine.TickMs(77), 20);
+	return true;
+}
+
 // Cheats pasted from websites, with a BOM, no _S line and a U+202C (pop directional formatting)
 // after every address (#14955).
 static bool TestCheatInvisibleCharacters() {
@@ -346,7 +372,7 @@ bool TestCwCheat() {
 		printf("Memory::Init failed\n");
 		return false;
 	}
-	const bool success = RunCheatTests() && TestCheatParseErrors() && TestCheatInvisibleCharacters() && TestCheatNotes() && TestCheatDisassembly();
+	const bool success = RunCheatTests() && TestCheatParseErrors() && TestCheatInvisibleCharacters() && TestCheatNotes() && TestCheatIntervals() && TestCheatDisassembly();
 	Memory::Shutdown();
 	return success;
 }
