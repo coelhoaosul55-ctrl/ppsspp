@@ -207,12 +207,8 @@ private:
 	std::vector<CasterRange> casterRanges_[2];
 	float gameSun_[3]{};       // Toward the game's brightest directional light.
 	float liveSun_[3]{ -0.5f, 0.7f, 0.5f };  // The sun the live shadows last used, in camera space.
-	// A driving game: what rain and the hand-held camera need.
+	// A driving game: what the hand-held camera needs.
 	void UpdateDriving();
-	bool ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
-	bool ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
-	Draw::Pipeline *grass_ = nullptr;
-	Draw::Buffer *grassBuffer_ = nullptr;
 	// The wide shadow map as it was last drawn, to be looked into from later frames.
 	bool farValid_ = false;
 	float farLight_[16]{};
@@ -227,23 +223,17 @@ private:
 		float p[3];
 	};
 	std::vector<std::pair<uint64_t, Seen>> seenNow_, seenBefore_;  // Still things, in camera space.
-	std::vector<float> moves_[3], rainQuads_;
+	std::vector<float> moves_[3];
 	float reach_ = 1.0f;  // How much of the live shadows' full reach is in use.
 	bool driving_ = false;
 	float viewBefore_[12]{};
 	double travel_[3]{};  // The camera's way through the world, added up.
 	double driveTime_ = 0.0;
 	float speed_ = 0.0f, turn_ = 0.0f;
-	u32 fogSeen_ = 0;
-	float wet_ = -1.0f;  // How much it is raining, 0 to 1. Negative before the first look.
-	float carLow_[3]{}, carHigh_[3]{};
-	float carLowNow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHighNow_[3]{ -1000.0f, -1000.0f, -1000.0f };
 	float worldSun_[3]{};
 	bool haveWorldSun_ = false;
 	float shakeX_ = 0.0f, shakeY_ = 0.0f;  // In PSP pixels.
 	float moving_ = 0.0f;                  // 0 standing still, 1 driving.
-	Draw::Pipeline *weather_ = nullptr;
-	Draw::Pipeline *splash_ = nullptr;
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
 	int gameSunWeight_ = 0;    // Its brightness, among the lights seen this frame.
 	bool haveGameSun_ = false;
