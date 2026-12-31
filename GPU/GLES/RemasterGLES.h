@@ -158,7 +158,8 @@ private:
 		float shown;      // 0 to 1.
 		uint32_t texture;  // The pieces of one vehicle share it.
 		bool large;        // Too big to be part of a person.
-		float held;        // Seconds since the game last drew it, while its vehicle is still in sight.
+		float held;        // Seconds since the game last drew it, while its shadow is being kept.
+		float seenFrom[3];  // Where the player was when it was last drawn.
 		std::vector<float> triangles;  // Kept once the frame is over.
 	};
 	std::vector<Piece> pieces_;   // Drawn in this frame.
@@ -218,6 +219,9 @@ private:
 	float farDepth_ = 1.0f;
 	std::vector<uint64_t> movers_, moversNow_;  // Models that move by themselves, sorted.
 	float boxAnchor_[3]{};  // The middle of the model shadows' box, in the world.
+	float player_[3]{};     // Where the player's model was last found, in the world.
+	bool havePlayer_ = false;
+	void FindPlayer();
 	void UpdateHandheld();
 	struct Seen {
 		float p[3];

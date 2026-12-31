@@ -96,7 +96,9 @@ constexpr float SNOW_RADIUS = 0.05f;
 constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
 constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and go.
 constexpr float VEHICLE_REACH = 40.0f;  // Pieces of one vehicle are no farther apart than this.
-constexpr float MAX_HELD_SECONDS = 20.0f;
+constexpr float MAX_HELD_SECONDS = 60.0f;
+// A vehicle the game stopped drawing keeps its shadow until the player has gone this far from where it was seen.
+constexpr float HELD_RADIUS = 10.0f;
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
 // The view banks toward the side the player moves to on foot: degrees at most, and the sideways
 // speed (world units a second) where that starts and where it is complete.
@@ -1207,6 +1209,23 @@ bool RemasterGLES::OnScreen(const float *position) const {
 	return std::fabs(x) < 0.85f && std::fabs(y) < 0.85f;
 }
 
+// The camera follows the player from behind, so theirs is the model nearest ahead, about the middle.
+void RemasterGLES::FindPlayer() {
+	float best = 1e9f;
+	for (const Piece &piece : pieces_) {
+		float v[3];
+		for (int k = 0; k < 3; k++)
+			v[k] = view_[k] * piece.center[0] + view_[3 + k] * piece.center[1] + view_[6 + k] * piece.center[2] + view_[9 + k];
+		// The camera looks along -Z of the view.
+		const float ahead = -v[2], aside = std::fabs(v[0]);
+		if (ahead < 1.5f || ahead > 25.0f || aside > 3.0f || ahead + 3.0f * aside >= best)
+			continue;
+		best = ahead + 3.0f * aside;
+		memcpy(player_, piece.center, sizeof(player_));
+		havePlayer_ = true;
+	}
+}
+
 // Pairs this frame's model draws with the last one's. What appeared grows in, what is gone fades out.
 void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	const double now = time_now_d();
@@ -1247,6 +1266,9 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 		Piece &old = tracked_[j];
 		if (taken[j] || old.shown < 1.0f || old.held > MAX_HELD_SECONDS || OnScreen(old.center))
 			continue;
+		const float gone[3] = { player_[0] - old.seenFrom[0], player_[1] - old.seenFrom[1], player_[2] - old.seenFrom[2] };
+		if (Dot(gone, gone) > HELD_RADIUS * HELD_RADIUS)
+			continue;
 		bool vehicle = old.large;
 		std::vector<std::pair<const float *, const float *>> moves;
 		float from[3]{}, to[3]{};
@@ -1263,34 +1285,37 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 				to[k] += is.center[k];
 			}
 		}
-		if (!vehicle || moves.empty())
+		if (!vehicle)
 			continue;
-		for (int k = 0; k < 3; k++) {
-			from[k] /= (float)moves.size();
-			to[k] /= (float)moves.size();
-		}
-		// How it turned about the vertical. Two pieces or fewer say too little about that.
-		float angle = 0.0f;
-		if (moves.size() > 2) {
-			float along = 0.0f, across = 0.0f;
-			for (const auto &move : moves) {
-				const float ax = move.first[0] - from[0], az = move.first[2] - from[2];
-				const float bx = move.second[0] - to[0], bz = move.second[2] - to[2];
-				along += ax * bx + az * bz;
-				across += ax * bz - az * bx;
+		// With no other part of it drawn there is nothing to tell how it moved: it stays where it was.
+		if (!moves.empty()) {
+			for (int k = 0; k < 3; k++) {
+				from[k] /= (float)moves.size();
+				to[k] /= (float)moves.size();
 			}
-			angle = std::max(-0.05f, std::min(atan2f(across, along), 0.05f));
+			// How it turned about the vertical. Two pieces or fewer say too little about that.
+			float angle = 0.0f;
+			if (moves.size() > 2) {
+				float along = 0.0f, across = 0.0f;
+				for (const auto &move : moves) {
+					const float ax = move.first[0] - from[0], az = move.first[2] - from[2];
+					const float bx = move.second[0] - to[0], bz = move.second[2] - to[2];
+					along += ax * bx + az * bz;
+					across += ax * bz - az * bx;
+				}
+				angle = std::max(-0.05f, std::min(atan2f(across, along), 0.05f));
+			}
+			const float cosine = cosf(angle), sine = sinf(angle);
+			auto move = [&](float *p) {
+				const float x = p[0] - from[0], z = p[2] - from[2];
+				p[0] = to[0] + cosine * x - sine * z;
+				p[1] += to[1] - from[1];
+				p[2] = to[2] + sine * x + cosine * z;
+			};
+			move(old.center);
+			for (size_t i = 0; i + 5 <= old.triangles.size(); i += 5)
+				move(&old.triangles[i]);
 		}
-		const float cosine = cosf(angle), sine = sinf(angle);
-		auto move = [&](float *p) {
-			const float x = p[0] - from[0], z = p[2] - from[2];
-			p[0] = to[0] + cosine * x - sine * z;
-			p[1] += to[1] - from[1];
-			p[2] = to[2] + sine * x + cosine * z;
-		};
-		move(old.center);
-		for (size_t i = 0; i + 5 <= old.triangles.size(); i += 5)
-			move(&old.triangles[i]);
 		old.held += step * SHADOW_FADE_SECONDS;
 		taken[j] = true;
 		held.push_back(std::move(old));
@@ -1299,6 +1324,7 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	for (const auto &pair : pairs)
 		pieces_[pair.second].triangles.swap(tracked_[pair.first].triangles);
 	for (Piece &piece : pieces_) {
+		memcpy(piece.seenFrom, player_, sizeof(piece.seenFrom));
 		piece.shown = std::min(1.0f, piece.shown + step);
 		piece.triangles.assign(casters.begin() + piece.first, casters.begin() + piece.end);
 	}
@@ -1388,6 +1414,7 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 			*lowest = std::min(*lowest, -casters[i + 1]);
 		}
 	}
+	FindPlayer();
 	FadePieces(casters);
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (tracked_.empty() || failed_ || !vfb || !vfb->fbo)
@@ -1403,12 +1430,18 @@ void RemasterGLES::BakeModelShadows(Draw::DrawContext *draw, FramebufferManagerC
 
 	float right[3], up[3], sun[3];
 	AimModelShadows(right, up, sun);
-	// Center the box some way ahead of the camera, which looks along -Z of the view.
-	float center[3];
-	for (int i = 0; i < 3; i++)
-		center[i] = -Dot(&view_[i * 3], &view_[9]) - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.1f;
+	// The box is centered on the player, so that looking around leaves the shadows alone. Until the player
+	// has been found, or when that was far from here, it goes some way ahead of the camera.
+	float center[3], away = 0.0f;
+	for (int i = 0; i < 3; i++) {
+		const float camera = -Dot(&view_[i * 3], &view_[9]);
+		center[i] = camera - view_[i * 3 + 2] * MODEL_SHADOW_AREA * 0.1f;
+		away += (player_[i] - camera) * (player_[i] - camera);
+	}
+	if (havePlayer_ && away < MODEL_SHADOW_AREA * MODEL_SHADOW_AREA * 0.25f)
+		memcpy(center, player_, sizeof(center));
 	const float *axes[3] = { right, up, sun };
-	// The box stays where it is until the player has gone some way, rather than sliding with the camera.
+	// It stays where it is until that has gone some way, rather than following every step.
 	float way = 0.0f;
 	for (int i = 0; i < 3; i++)
 		way += (center[i] - boxAnchor_[i]) * (center[i] - boxAnchor_[i]);
