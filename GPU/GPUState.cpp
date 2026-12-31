@@ -469,18 +469,14 @@ const float *GetRenderProjMatrix(float temp[16]) {
 	return temp;
 }
 
-float g_cameraPullback = 0.0f;
-
 void UpdateCameraHacksForFrame() {
 	// VR applies the camera offsets itself, and has its own field of view setting.
 	gstate_c.cameraHacksActive = g_Config.b3DCameraHacks && !gstate_c.Use(GPU_USE_VIRTUAL_REALITY) && !(__CtrlPeekButtons() & CTRL_SCREEN);
-	gstate_c.cameraUserOffsetActive = gstate_c.cameraHacksActive &&
+	gstate_c.cameraOffsetActive = gstate_c.cameraHacksActive &&
 		(g_Config.fCameraDistance != 0.0f || g_Config.fCameraHeight != 0.0f || g_Config.fCameraSide != 0.0f || g_Config.fCameraPitch != 0.0f);
-	gstate_c.cameraPullback = g_Config.bRemaster && !gstate_c.Use(GPU_USE_VIRTUAL_REALITY) ? g_cameraPullback : 0.0f;
-	gstate_c.cameraOffsetActive = gstate_c.cameraUserOffsetActive || gstate_c.cameraPullback != 0.0f;
 	gstate_c.cameraChanged = gstate_c.cameraOffsetActive ||
 		(gstate_c.cameraHacksActive && (g_Config.fFieldOfViewPercentage != 100.0f || g_Config.fProjectionAspectRatio != 1.0f));
-	if (gstate_c.cameraUserOffsetActive || gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE)) {
+	if (gstate_c.cameraOffsetActive || gstate_c.Use(GPU_USE_SIMPLE_STEREO_PERSPECTIVE)) {
 		// The offsets need the game's world scale and mirroring, and flat stereo's eye separation the scale.
 		// Loaded here, so the hacks can be turned on in-game.
 		PSP_CoreParameter().compat.LoadVR();
@@ -500,14 +496,6 @@ const float *GetRenderViewMatrix(float temp[12]) {
 	const float *p = gstate.projMatrix;
 	if (IsProjection2D(p)) {
 		return v;
-	}
-
-	// Straight back along the line of sight.
-	const float back = p[11] < 0.0f ? -gstate_c.cameraPullback : gstate_c.cameraPullback;
-	if (!gstate_c.cameraUserOffsetActive) {
-		memcpy(temp, v, 12 * sizeof(float));
-		temp[11] += back;
-		return temp;
 	}
 
 	const VRCompat &compat = PSP_CoreParameter().compat.vrCompat();
@@ -565,6 +553,5 @@ const float *GetRenderViewMatrix(float temp[12]) {
 	for (int i = 0; i < 3; i++) {
 		temp[9 + i] += rot[i][0] * offset[0] + rot[i][1] * offset[1] + rot[i][2] * offset[2];
 	}
-	temp[11] += back;
 	return temp;
 }

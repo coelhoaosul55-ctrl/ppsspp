@@ -688,9 +688,6 @@ public:
 	// The camera offsets (GetRenderViewMatrix) apply, latched with the above. The view matrix then
 	// also depends on the projection, so changing the projection dirties the view too.
 	bool cameraOffsetActive;
-	// Those of the offsets that come from the user's settings, and the distance the remaster adds behind.
-	bool cameraUserOffsetActive;
-	float cameraPullback;
 	// The camera hacks change what's on screen (offsets, field of view or aspect ratio), latched with the above.
 	// The PSP's culling then removes geometry that's visible, so we relax it like on VR.
 	bool cameraChanged;
@@ -752,7 +749,5 @@ extern GPUStateCache gstate_c;
 const float *GetRenderProjMatrix(float temp[16]);
 // The view matrix to render with (4x3, like gstate.viewMatrix): that, or that moved by the camera offsets, in temp.
 const float *GetRenderViewMatrix(float temp[12]);
-// Set by the remaster to move the camera back, in world units.
-extern float g_cameraPullback;
 // Latches cameraHacksActive and cameraOffsetActive, once per host frame.
 void UpdateCameraHacksForFrame();

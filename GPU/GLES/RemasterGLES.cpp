@@ -87,8 +87,6 @@ constexpr int LIVE_RELIEF = 60;
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
-// The camera falls back from the car as it speeds up, by this many world units at most.
-constexpr float CAMERA_PULL = 1.6f;
 constexpr float HANDHELD_FULL_SPEED = 40.0f;  // Units per second.
 constexpr float HANDHELD_FULL_TURN = 0.7f;    // Radians per second.
 constexpr float HANDHELD_MARGIN = 0.025f;
@@ -668,7 +666,6 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 }
 
 void RemasterGLES::DeviceLost() {
-	g_cameraPullback = 0.0f;
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	farValid_ = false;
@@ -708,7 +705,6 @@ void RemasterGLES::DeviceLost() {
 }
 
 void RemasterGLES::LoadMaps() {
-	g_cameraPullback = 0.0f;
 	mapsLoaded_ = true;
 	discVersion_ = -1;
 	// Each game has its own folder, PSP/SYSTEM/REMASTER/<game id>. Files directly in REMASTER are still read.
@@ -2128,8 +2124,6 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 	const float *w = gstate.worldMatrix;
 	float temp[12];
 	const float *v = GetRenderViewMatrix(temp);
-	// How far that has moved the camera back, along its line of sight.
-	const float back = gstate.projMatrix[11] < 0.0f ? gstate_c.cameraPullback : -gstate_c.cameraPullback;
 	// Some games leave the alpha test on for everything. Only textures with holes in them need it here.
 	const float alphaRef = texture && uvs && !gstate_c.textureSolidAlpha ? std::max(0.1f, gstate.getAlphaTestRef() / 255.0f) : 0.0f;
 	if (!alphaRef)
@@ -2165,8 +2159,6 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		const uint64_t key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
 		Seen seen;
 		memcpy(seen.p, scratch_.data(), sizeof(seen.p));
-		// The camera falling back is not the car driving.
-		seen.p[2] += back;
 		seenNow_.push_back({ key, seen });
 		moves = std::binary_search(movers_.begin(), movers_.end(), key);
 	}
@@ -2280,7 +2272,7 @@ void RemasterGLES::UpdateDriving() {
 
 }
 
-// A camera held by hand, while driving: it leans into turns, trembles and falls back as the car speeds up.
+// A camera held by hand, while driving: it leans into turns and trembles.
 // Standing still it is steady.
 void RemasterGLES::UpdateHandheld() {
 	const float fast = std::max(0.0f, std::min(speed_ / HANDHELD_FULL_SPEED, 1.0f));
@@ -2296,10 +2288,6 @@ void RemasterGLES::UpdateHandheld() {
 	shakeY_ = amount * wander(2.9, 7.3, 17.0);
 	const float lean = std::max(-1.0f, std::min(turn_ / HANDHELD_FULL_TURN, 1.0f)) * ROLL_DEGREES * std::min(speed_ / 8.0f, 1.0f);
 	bank_ = (lean + moving_ * (0.12f + 0.4f * fast) * wander(1.9, 4.7, 11.3)) * 3.14159265f / 180.0f;
-	const float pull = moving_ * CAMERA_PULL * std::min(1.0f, sqrtf(fast));
-	g_cameraPullback += (pull - g_cameraPullback) * 0.08f;
-	if (g_cameraPullback < 0.02f && pull == 0.0f)
-		g_cameraPullback = 0.0f;
 }
 
 // Draws this frame's casters from the sun, then darkens the finished scene where the sun does not reach.
@@ -2403,12 +2391,10 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	float light[2][16];
 	float depths[2];
 	const size_t total = casters.size() / 5;
-	// Where the camera is in the world, as far as driving lets us know. The view may be pulled back from
-	// where the game has it.
-	const float back = proj_[11] < 0.0f ? gstate_c.cameraPullback : -gstate_c.cameraPullback;
+	// Where the camera is in the world, as far as driving lets us know.
 	double camera[3]{};
 	for (int i = 0; i < 3; i++)
-		camera[i] = travel_[i] + view_[i * 3 + 2] * back;
+		camera[i] = travel_[i];
 	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
 	bool drawFar = true;
 	if (driving_ && farValid_) {
