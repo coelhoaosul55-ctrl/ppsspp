@@ -158,6 +158,7 @@ private:
 		float shown;      // 0 to 1.
 		uint32_t texture;  // The pieces of one vehicle share it.
 		bool large;        // Too big to be part of a person.
+		bool walker;       // Part of something tall made of several large pieces.
 		float held;        // Seconds since the game last drew it, while its shadow is being kept.
 		float seenFrom[3];  // Where the player was when it was last drawn.
 		std::vector<float> triangles;  // Kept once the frame is over.
@@ -166,6 +167,7 @@ private:
 	std::vector<Piece> tracked_;  // Casting since the last one, including those fading away.
 	double fadeTime_ = 0.0;
 	void FadePieces(const std::vector<float> &casters);
+	void MarkWalkers();
 	bool OnScreen(const float *position) const;
 	std::vector<float> casters_;  // Model triangles of this frame: x, y, z, u, v.
 	// Kept between frames so that their memory is reused.

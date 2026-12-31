@@ -97,6 +97,9 @@ constexpr float VEHICLE_WIDTH = 2.5f;  // Wider than any part of a person.
 constexpr float SHADOW_FADE_SECONDS = 0.25f;  // For model shadows to appear and go.
 constexpr float VEHICLE_REACH = 40.0f;  // Pieces of one vehicle are no farther apart than this.
 constexpr float MAX_HELD_SECONDS = 60.0f;
+// A walker: at least this many large pieces of one texture, their middles this far apart in height.
+constexpr int WALKER_PARTS = 3;
+constexpr float WALKER_HEIGHT = 6.0f;
 // A vehicle the game stopped drawing keeps its shadow until the player has gone this far from where it was seen.
 constexpr float HELD_RADIUS = 10.0f;
 constexpr float SNOW_PACE = 1.2f;   // How hard the storm blows.
@@ -1226,6 +1229,33 @@ void RemasterGLES::FindPlayer() {
 	}
 }
 
+// Tells the parts of a walker, small ones too, from everything else.
+void RemasterGLES::MarkWalkers() {
+	auto near = [](const Piece &a, const Piece &b) {
+		const float d[3] = { a.center[0] - b.center[0], a.center[1] - b.center[1], a.center[2] - b.center[2] };
+		return a.texture == b.texture && Dot(d, d) < VEHICLE_REACH * VEHICLE_REACH;
+	};
+	for (const Piece &piece : pieces_) {
+		if (!piece.large || piece.walker)
+			continue;
+		int parts = 0;
+		float low = piece.center[1], high = piece.center[1];
+		for (const Piece &other : pieces_) {
+			if (!other.large || !near(piece, other))
+				continue;
+			parts++;
+			low = std::min(low, other.center[1]);
+			high = std::max(high, other.center[1]);
+		}
+		if (parts < WALKER_PARTS || high - low < WALKER_HEIGHT)
+			continue;
+		for (Piece &other : pieces_) {
+			if (near(piece, other))
+				other.walker = true;
+		}
+	}
+}
+
 // Pairs this frame's model draws with the last one's. What appeared grows in, what is gone fades out.
 void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 	const double now = time_now_d();
@@ -1255,10 +1285,13 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 				taken[found] = true;
 				matched[i] = true;
 				piece.shown = tracked_[found].shown;
+				// Stays one while fewer of its parts are in view.
+				piece.walker = tracked_[found].walker;
 				pairs.emplace_back((size_t)found, i);
 			}
 		}
 	}
+	MarkWalkers();
 	// The game leaves out the pieces of a vehicle that are out of view. While others of it are still
 	// drawn, those left out move along with them.
 	std::vector<Piece> held;
@@ -1269,7 +1302,9 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 		const float gone[3] = { player_[0] - old.seenFrom[0], player_[1] - old.seenFrom[1], player_[2] - old.seenFrom[2] };
 		if (Dot(gone, gone) > HELD_RADIUS * HELD_RADIUS)
 			continue;
-		bool vehicle = old.large;
+		// Something small that is gone takes its shadow with it.
+		if (!old.large && !old.walker)
+			continue;
 		std::vector<std::pair<const float *, const float *>> moves;
 		float from[3]{}, to[3]{};
 		for (const auto &pair : pairs) {
@@ -1278,15 +1313,12 @@ void RemasterGLES::FadePieces(const std::vector<float> &casters) {
 			if (was.texture != old.texture || Dot(d, d) > VEHICLE_REACH * VEHICLE_REACH)
 				continue;
 			const Piece &is = pieces_[pair.second];
-			vehicle = vehicle || is.large;
 			moves.emplace_back(was.center, is.center);
 			for (int k = 0; k < 3; k++) {
 				from[k] += was.center[k];
 				to[k] += is.center[k];
 			}
 		}
-		if (!vehicle)
-			continue;
 		// With no other part of it drawn there is nothing to tell how it moved: it stays where it was.
 		if (!moves.empty()) {
 			for (int k = 0; k < 3; k++) {
