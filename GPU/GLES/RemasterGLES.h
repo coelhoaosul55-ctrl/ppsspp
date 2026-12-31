@@ -228,6 +228,7 @@ private:
 	float worldSun_[3]{};
 	bool haveWorldSun_ = false;
 	float shakeX_ = 0.0f, shakeY_ = 0.0f;  // In PSP pixels.
+	float moving_ = 0.0f;                  // 0 standing still, 1 driving.
 	Draw::Pipeline *weather_ = nullptr;
 	Draw::Pipeline *splash_ = nullptr;
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.

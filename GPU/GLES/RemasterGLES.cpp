@@ -82,12 +82,16 @@ constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
 // Rain, in a game whose overcast sky calls for it.
-constexpr int RAIN_COUNT = 1100;
+constexpr int RAIN_COUNT = 2600;
 constexpr float RAIN_BOX = 36.0f;
 constexpr float RAIN_SPEED = 16.0f;    // Units per second.
-constexpr float RAIN_STREAK = 0.035f;  // Seconds of its fall that a streak shows.
-constexpr int SPLASH_COUNT = 220;
-constexpr float SPLASH_SECONDS = 0.3f;
+constexpr float RAIN_STREAK = 0.05f;   // Seconds of its fall that a streak shows.
+constexpr int SPLASH_COUNT = 420;      // On the ground, at spots that stay put in the world.
+constexpr int CAR_SPLASH_COUNT = 24;   // On the car, which travels with the camera.
+constexpr float SPLASH_BOX = 26.0f;
+constexpr float SPLASH_SECONDS = 0.32f;
+// The camera falls back from the car as it speeds up, by this many world units at most.
+constexpr float CAMERA_PULL = 1.6f;
 constexpr float HANDHELD_FULL_SPEED = 40.0f;  // Units per second.
 constexpr float HANDHELD_FULL_TURN = 0.7f;    // Radians per second.
 constexpr float HANDHELD_MARGIN = 0.025f;
@@ -377,6 +381,8 @@ out vec4 fragColor;
 void main() {
   // The corners of the square show nothing: leave before reading any texture.
   float round = 1.0 - smoothstep(0.2, 1.0, length(v_corner));
+  // Rain (color.a of 2) is a hard line instead, fainter along its tail.
+  if (u_color.a > 1.5) round = v_corner.y < 0.0 ? 1.0 : 0.5;
   if (round <= 0.0) discard;
   float d = texture(s_depth, v_uv).r;
   float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
@@ -496,7 +502,7 @@ void main() {
   // Rings where drops hit the water.
   vec2 cell = floor(world * 2.2), inside = fract(world * 2.2) - 0.5;
   float age = fract(time * 1.7 + hash(cell));
-  float ring = (1.0 - smoothstep(0.02, 0.09, abs(length(inside) - age * 0.45))) * (1.0 - age);
+  float ring = (1.0 - smoothstep(0.02, 0.09, abs(length(inside) - age * 0.45))) * (1.0 - age) * step(0.65, hash(cell + 7.0));
 
   vec3 ray = reflect(normalize(pos), u_up.xyz);
   vec3 mirrored = u_sky.rgb * 1.1;
@@ -524,7 +530,7 @@ void main() {
   float glance = pow(1.0 - clamp(dot(-normalize(pos), u_up.xyz), 0.0, 1.0), 3.0);
   vec3 result = mix(dim, u_sky.rgb, (0.04 + 0.2 * glance) * flatness * wet);
   result = mix(result, mirrored, (0.55 + 0.4 * glance) * puddle * wet);
-  result += ring * 0.16 * puddle * wet;
+  result += ring * 0.1 * puddle * wet;
   fragColor = vec4(result, 1.0);
 }
 )";
@@ -563,43 +569,53 @@ const UniformBufferDesc weatherUBDesc{ sizeof(WeatherUB), {
 // on any surface of any game.
 const char *const splashVsSource = R"(
 uniform highp sampler2D s_depth;
-uniform vec4 u_zrow, u_vpz, u_region, u_size;
-in vec3 a_position;  // where on screen, and the age
-in vec2 a_texcoord0;
+uniform vec4 u_zrow, u_vpz, u_region;
+in vec3 a_position;  // where on screen, and how far it is meant to be
+in vec2 a_texcoord0; // the corner, with the shape and the age packed in
 out vec2 v_corner;
 out float v_age;
+out float v_shape;
 out float v_alpha;
 void main() {
   float d = texture(s_depth, a_position.xy * u_region.xy).r;
   float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
   float z = (u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
-  float far = max(-z, 1.0);
-  // Half a unit across, in shares of the screen.
-  vec2 size = clamp(u_size.xy * 0.11 / far, vec2(0.002, 0.003), vec2(0.012, 0.018));
-  v_corner = a_texcoord0;
-  v_age = a_position.z;
-  v_alpha = d * 65536.0 >= 2.0 ? 1.0 - smoothstep(12.0, 28.0, -z) : 0.0;
-  vec2 at = a_position.xy + a_texcoord0 * size;
+  float far = max(a_position.z, 1.0);
+  vec2 code = floor((a_texcoord0 + 2.0) / 4.0);
+  v_corner = a_texcoord0 - code * 4.0;
+  v_shape = code.x;
+  v_age = code.y / 64.0;
+  // Only where there is something about that far away: not through walls, not out over a drop.
+  float fits = 1.0 - smoothstep(0.7, 1.0, abs(-z - far) / (1.0 + 0.15 * far));
+  v_alpha = d * 65536.0 >= 2.0 ? fits * (1.0 - smoothstep(14.0, 24.0, far)) : 0.0;
+  // Each pixel of the drawing is about one of the PSP's, more up close and less far off.
+  float scale = clamp(8.0 / far, 0.55, 1.4);
+  vec2 size = vec2(4.5 / 480.0, 3.0 / 272.0) * scale;
+  // Standing on its spot: the drawing is above it.
+  vec2 at = a_position.xy + (v_corner - vec2(0.0, 1.0)) * size * vec2(1.0, -1.0);
   gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
 }
 )";
 
-// A flat ring that spreads, with a few drops thrown up from it. -y of the corner is up the screen.
+// A little pixel drawing in four steps, hard-edged like the game's own effects: a column where the drop
+// hits, a crown, drops falling back and what is left of the ring. -y of the corner is up.
 const char *const splashFsSource = R"(
 uniform vec4 u_color;
 in vec2 v_corner;
 in float v_age;
+in float v_shape;
 in float v_alpha;
 out vec4 fragColor;
+const int solid[24] = int[24](0, 0, 0, 16, 16, 16, 0, 4, 0, 40, 68, 56, 2, 0, 0, 128, 2, 0, 0, 0, 0, 0, 0, 0);
+const int faint[24] = int[24](0, 0, 16, 0, 0, 40, 0, 64, 0, 0, 0, 68, 128, 16, 0, 2, 128, 124, 0, 0, 257, 0, 130, 124);
 void main() {
-  vec2 p = vec2(v_corner.x, (v_corner.y - 0.3) * 2.5);
-  float ring = 1.0 - smoothstep(0.05, 0.3, abs(length(p) - 0.2 - 0.75 * v_age));
-  float thrown = 0.0;
-  for (int i = -1; i <= 1; i++) {
-    vec2 drop = vec2(float(i) * (0.15 + 0.45 * v_age), 0.3 - (1.3 - 0.35 * abs(float(i))) * 4.0 * v_age * (1.0 - v_age) * 0.7);
-    thrown = max(thrown, 1.0 - smoothstep(0.06, 0.2, length(v_corner - drop)));
-  }
-  float alpha = max(ring * 0.7, thrown) * (1.0 - v_age) * v_alpha * u_color.a;
+  int column = int(clamp((v_corner.x * 0.5 + 0.5) * 9.0, 0.0, 8.0));
+  int row = int(clamp((v_corner.y * 0.5 + 0.5) * 6.0, 0.0, 5.0));
+  // Every other one the other way round, so they are not all alike.
+  if (mod(v_shape, 2.0) >= 1.0) column = 8 - column;
+  int at = int(clamp(v_age * 4.0, 0.0, 3.0)) * 6 + row;
+  float there = float((solid[at] >> column) & 1) + 0.5 * float((faint[at] >> column) & 1);
+  float alpha = there * v_alpha * u_color.a;
   if (alpha <= 0.0) discard;
   fragColor = vec4(u_color.rgb, alpha);
 }
@@ -609,7 +625,6 @@ struct SplashUB {
 	float zrow[4];
 	float vpz[4];
 	float region[4];
-	float size[4];
 	float color[4];
 };
 
@@ -617,8 +632,7 @@ const UniformBufferDesc splashUBDesc{ sizeof(SplashUB), {
 	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(SplashUB, zrow) },
 	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(SplashUB, vpz) },
 	{ "u_region", -1, 2, UniformType::FLOAT4, offsetof(SplashUB, region) },
-	{ "u_size", -1, 3, UniformType::FLOAT4, offsetof(SplashUB, size) },
-	{ "u_color", -1, 4, UniformType::FLOAT4, offsetof(SplashUB, color) },
+	{ "u_color", -1, 3, UniformType::FLOAT4, offsetof(SplashUB, color) },
 } };
 
 bool IsIdentityView(const float *m) {
@@ -876,6 +890,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 }
 
 void RemasterGLES::DeviceLost() {
+	g_cameraPullback = 0.0f;
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (weather_) { weather_->Release(); weather_ = nullptr; }
@@ -916,6 +931,7 @@ void RemasterGLES::DeviceLost() {
 }
 
 void RemasterGLES::LoadMaps() {
+	g_cameraPullback = 0.0f;
 	mapsLoaded_ = true;
 	discVersion_ = -1;
 	// Each game has its own folder, PSP/SYSTEM/REMASTER/<game id>. Files directly in REMASTER are still read.
@@ -2104,7 +2120,7 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	ub.turn[0] = cosf(bank_);
 	ub.turn[1] = sinf(bank_);
 	// The shake needs a margin of its own, so as never to show past the picture's edge.
-	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height) + (driving_ ? HANDHELD_MARGIN : 0.0f));
+	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height) + (driving_ ? HANDHELD_MARGIN * moving_ : 0.0f));
 	ub.size[2] = shakeX_;
 	ub.size[3] = shakeY_;
 	ub.size[0] = vfb->width; ub.size[1] = vfb->height;
@@ -2293,7 +2309,8 @@ void RemasterGLES::OnGenericDraw(bool identityView) {
 		return;
 	if (!identityView) {
 		sceneDraws_++;
-		memcpy(view_, gstate.viewMatrix, sizeof(view_));
+		float temp[12];
+		memcpy(view_, GetRenderViewMatrix(temp), sizeof(view_));
 		memcpy(proj_, gstate.projMatrix, sizeof(proj_));
 		zCenter_ = getFloat24(gstate.viewportzcenter);
 		zScale_ = getFloat24(gstate.viewportzscale);
@@ -2333,7 +2350,10 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		return;
 	const bool strip = prim == GE_PRIM_TRIANGLE_STRIP;
 	const float *w = gstate.worldMatrix;
-	const float *v = gstate.viewMatrix;
+	float temp[12];
+	const float *v = GetRenderViewMatrix(temp);
+	// How far that has moved the camera back, along its line of sight.
+	const float back = gstate.projMatrix[11] < 0.0f ? gstate_c.cameraPullback : -gstate_c.cameraPullback;
 	// Some games leave the alpha test on for everything. Only textures with holes in them need it here.
 	const float alphaRef = texture && uvs && !gstate_c.textureSolidAlpha ? std::max(0.1f, gstate.getAlphaTestRef() / 255.0f) : 0.0f;
 	if (!alphaRef)
@@ -2368,6 +2388,8 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		const uint64_t key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
 		Seen seen;
 		memcpy(seen.p, scratch_.data(), sizeof(seen.p));
+		// The camera falling back is not the car driving.
+		seen.p[2] += back;
 		seenNow_.push_back({ key, seen });
 		// What is small and sits right in front of the camera is the car being driven.
 		float low[3], high[3];
@@ -2379,7 +2401,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 				high[k] = std::max(high[k], scratch_[i + k]);
 			}
 		}
-		if (low[0] > -1.8f && high[0] < 1.8f && high[2] < -1.5f && low[2] > -11.0f && low[1] > -4.0f && high[1] < 1.0f && high[1] - low[1] > 0.15f) {
+		if (low[0] > -1.8f && high[0] < 1.8f && high[2] + back < -1.5f && low[2] + back > -11.0f && low[1] > -4.0f && high[1] < 1.0f && high[1] - low[1] > 0.15f) {
 			for (int k = 0; k < 3; k++) {
 				carLowNow_[k] = std::min(carLowNow_[k], low[k]);
 				carHighNow_[k] = std::max(carHighNow_[k], high[k]);
@@ -2539,35 +2561,73 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
 	draw->DrawUP(triangle, 3);
 
-	// Splashes: each lives a moment at one spot of the screen, then shows up at another.
+	// Splashes: each lives a moment at one spot of the road or of the car, so that the road's pass by.
 	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
 	std::vector<float> &quads = rainQuads_;
 	quads.clear();
-	for (int i = 0; i < SPLASH_COUNT; i++) {
+	// The height of the road, from the underside of the car.
+	const bool haveCar = carLow_[0] <= carHigh_[0];
+	float road = -2.0f;
+	if (haveCar)
+		road = ub.up[0] * (carLow_[0] + carHigh_[0]) * 0.5f + ub.up[1] * carLow_[1] + ub.up[2] * (carLow_[2] + carHigh_[2]) * 0.5f;
+	// Ahead of the camera, along the ground. The camera looks along -Z.
+	const float aheadEast = -view_[east * 3 + 2] * SPLASH_BOX * 0.4f;
+	const float aheadNorth = -view_[north * 3 + 2] * SPLASH_BOX * 0.4f;
+	auto wrap = [](double from) {
+		return (float)(from - SPLASH_BOX * floor(from / SPLASH_BOX + 0.5));
+	};
+	for (int i = 0; i < SPLASH_COUNT + CAR_SPLASH_COUNT; i++) {
+		const bool onCar = i >= SPLASH_COUNT;
+		if (onCar && !haveCar)
+			break;
 		const double life = time / SPLASH_SECONDS + i * 0.618034;
 		u32 seed = (u32)i * 2654435761u + (u32)life * 1013904223u;
 		seed = (seed ^ (seed >> 15)) * 2246822519u;
-		const float x = (seed & 0xFFFF) / 65535.0f;
-		// Mostly the lower half, where the ground is.
-		const float y = 0.3f + 0.7f * (((seed >> 16) & 0xFFFF) / 65535.0f);
-		const float age = (float)(life - floor(life));
+		seed ^= seed >> 13;
+		const float rx = (seed & 0xFFFF) / 65535.0f;
+		const float rz = ((seed >> 16) & 0xFFFF) / 65535.0f;
+		float spot[3];
+		if (onCar) {
+			// Over the top of the car, a little in from its sides.
+			spot[0] = carLow_[0] + (carHigh_[0] - carLow_[0]) * (0.1f + 0.8f * rx);
+			spot[1] = carHigh_[1] - (carHigh_[1] - carLow_[1]) * 0.15f;
+			spot[2] = carLow_[2] + (carHigh_[2] - carLow_[2]) * (0.1f + 0.8f * rz);
+		} else {
+			const float atEast = wrap(rx * SPLASH_BOX - travel_[east] - aheadEast) + aheadEast;
+			const float atNorth = wrap(rz * SPLASH_BOX - travel_[north] - aheadNorth) + aheadNorth;
+			for (int k = 0; k < 3; k++)
+				spot[k] = ub.east[k] * atEast + ub.north[k] * atNorth + ub.up[k] * road;
+		}
+		const float wClip = proj_[11] * spot[2];
+		if (wClip < 1.0f)
+			continue;
+		const float x = ((proj_[0] * spot[0] + proj_[8] * spot[2]) / wClip * vpXScale_ + vpXCenter_ - offsetX_) / vfb->width;
+		const float y = ((proj_[5] * spot[1] + proj_[9] * spot[2]) / wClip * vpYScale_ + vpYCenter_ - offsetY_) / vfb->height;
+		if (x < 0.0f || x > 1.0f || y < 0.0f || y > 1.0f)
+			continue;
+		const float shape = (float)((seed >> 7) % 16);
+		const float age = floorf((float)(life - floor(life)) * 64.0f);
 		for (const auto &c : corners) {
-			const float vertex[5] = { x, y, age, c[0], c[1] };
+			const float vertex[5] = { x, y, -spot[2], c[0] + 4.0f * shape, c[1] + 4.0f * age };
 			quads.insert(quads.end(), vertex, vertex + 5);
 		}
 	}
+	// Rain takes its color from the game's own grey sky.
+	float tint[3];
+	for (int k = 0; k < 3; k++)
+		tint[k] = ((fogSeen_ >> (k * 8)) & 0xFF) / 255.0f * 0.5f + 0.5f;
 	SplashUB splash{};
 	memcpy(splash.zrow, ub.zrow, sizeof(splash.zrow));
 	memcpy(splash.vpz, ub.vpz, sizeof(splash.vpz));
 	memcpy(splash.region, ub.region, sizeof(splash.region));
-	splash.size[0] = proj_[0] * std::fabs(vpXScale_) / vfb->width;
-	splash.size[1] = std::fabs(proj_[5] * vpYScale_) / vfb->height;
-	splash.color[0] = 0.85f; splash.color[1] = 0.88f; splash.color[2] = 0.92f; splash.color[3] = 0.55f * wet_;
+	memcpy(splash.color, tint, sizeof(tint));
+	splash.color[3] = 0.8f * wet_;
 	draw->BindPipeline(splash_);
 	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
 	draw->BindSamplerStates(0, 1, &nearest_);
 	draw->UpdateDynamicUniformBuffer(&splash, sizeof(splash));
-	draw->DrawUP(quads.data(), (int)(quads.size() / 5));
+	if (!quads.empty())
+		draw->DrawUP(quads.data(), (int)(quads.size() / 5));
 
 	// Falling drops, in a box that travels with the camera. Each streak runs the way it moves as seen from
 	// the camera, so they slant with speed.
@@ -2606,14 +2666,16 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 		const float by = (proj_[5] * tail[1] + proj_[9] * tail[2]) / w1 * vpYScale_ + vpYCenter_ - offsetY_;
 		float dx = bx - ax, dy = by - ay;
 		const float length = sqrtf(dx * dx + dy * dy);
-		if (length < 0.5f || length > 90.0f || std::min(ax, bx) > vfb->width || std::max(ax, bx) < 0.0f || std::min(ay, by) > vfb->height || std::max(ay, by) < 0.0f)
+		if (length < 0.5f || length > 130.0f || std::min(ax, bx) > vfb->width || std::max(ax, bx) < 0.0f || std::min(ay, by) > vfb->height || std::max(ay, by) < 0.0f)
 			continue;
 		dx /= length;
 		dy /= length;
+		// Nearer drops are thicker.
+		const float half = std::max(0.5f, std::min(8.0f / -head[2], 1.0f));
 		for (const auto &c : corners) {
 			const float along = (c[1] + 1.0f) * 0.5f;
-			const float sx = ax + (bx - ax) * along - dy * c[0] * 0.55f;
-			const float sy = ay + (by - ay) * along + dx * c[0] * 0.55f;
+			const float sx = ax + (bx - ax) * along - dy * c[0] * half;
+			const float sy = ay + (by - ay) * along + dx * c[0] * half;
 			const float vertex[5] = { sx / vfb->width * 2.0f - 1.0f, sy / vfb->height * 2.0f - 1.0f, head[2], c[0], c[1] * 0.7f };
 			quads.insert(quads.end(), vertex, vertex + 5);
 		}
@@ -2623,7 +2685,8 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 		memcpy(drops.zrow, ub.zrow, sizeof(drops.zrow));
 		memcpy(drops.vpz, ub.vpz, sizeof(drops.vpz));
 		memcpy(drops.region, ub.region, sizeof(drops.region));
-		drops.color[0] = 0.82f; drops.color[1] = 0.85f; drops.color[2] = 0.9f; drops.color[3] = 1.0f;
+		memcpy(drops.color, tint, sizeof(tint));
+		drops.color[3] = 2.0f;
 		drops.range[0] = RAIN_BOX * 0.35f; drops.range[1] = RAIN_BOX * 0.5f;
 		drops.range[2] = 0.4f * wet_; drops.range[3] = 0.55f * wet_;
 		draw->BindPipeline(dust_);
@@ -2643,19 +2706,26 @@ bool RemasterGLES::ApplyRain(Draw::DrawContext *draw, FramebufferManagerCommon *
 	return true;
 }
 
-// A camera held by hand: it leans into turns and trembles, a little at rest and more with speed.
+// A camera held by hand, while driving: it leans into turns, trembles and falls back as the car speeds up.
+// Standing still it is steady.
 void RemasterGLES::UpdateHandheld() {
 	const float fast = std::max(0.0f, std::min(speed_ / HANDHELD_FULL_SPEED, 1.0f));
+	// Comes in gradually, and not for the little that the measure of speed may wobble.
+	moving_ = std::max(0.0f, std::min((speed_ - 1.0f) / 4.0f, 1.0f));
 	const double t = CoreTiming::GetGlobalTimeUs() * 0.000001;
 	// Waves that do not line up, so it does not look like a pattern.
 	auto wander = [t](double a, double b, double c) {
 		return (float)(sin(t * a) * 0.55 + sin(t * b + 1.7) * 0.3 + sin(t * c + 4.1) * 0.15);
 	};
-	const float amount = 0.6f + 1.9f * fast;
+	const float amount = moving_ * (0.6f + 1.9f * fast);
 	shakeX_ = amount * wander(2.3, 5.9, 13.1);
 	shakeY_ = amount * wander(2.9, 7.3, 17.0);
 	const float lean = std::max(-1.0f, std::min(turn_ / HANDHELD_FULL_TURN, 1.0f)) * ROLL_DEGREES * std::min(speed_ / 8.0f, 1.0f);
-	bank_ = (lean + (0.12f + 0.4f * fast) * wander(1.9, 4.7, 11.3)) * 3.14159265f / 180.0f;
+	bank_ = (lean + moving_ * (0.12f + 0.4f * fast) * wander(1.9, 4.7, 11.3)) * 3.14159265f / 180.0f;
+	const float pull = moving_ * CAMERA_PULL * std::min(1.0f, sqrtf(fast));
+	g_cameraPullback += (pull - g_cameraPullback) * 0.08f;
+	if (g_cameraPullback < 0.02f && pull == 0.0f)
+		g_cameraPullback = 0.0f;
 }
 
 // Draws this frame's casters from the sun, then darkens the finished scene where the sun does not reach.
