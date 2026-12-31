@@ -1132,10 +1132,10 @@ bool GenerateFragmentShader(const FShaderID &id, char *buffer, const ShaderLangu
 			WRITE(p, "    highp vec3 c = v_remShadow.xyz;\n");
 			WRITE(p, "    float lit = 1.0;\n");
 			WRITE(p, "    if (c.x > 0.0 && c.y > 0.0 && c.x < 1.0 && c.y < 1.0 && c.z < 1.0) {\n");
-			// Less detail with distance: nine samples up close, then four, then one.
+			// Less detail with distance: four samples up close and one far off. Each is already filtered.
 			WRITE(p, "      float away = 1.0 / gl_FragCoord.w;\n");
-			WRITE(p, "      int side = away < 80.0 ? 3 : (away < 180.0 ? 2 : 1);\n");
-			WRITE(p, "      float spread = side == 2 ? 1.5 : 1.0;\n");
+			WRITE(p, "      int side = away < 180.0 ? 2 : 1;\n");
+			WRITE(p, "      float spread = 1.6;\n");
 			WRITE(p, "      lit = 0.0;\n");
 			WRITE(p, "      for (int x = 0; x < side; x++) {\n");
 			WRITE(p, "        for (int y = 0; y < side; y++) {\n");
