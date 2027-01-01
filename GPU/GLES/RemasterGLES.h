@@ -255,6 +255,7 @@ private:
 	float viewBefore_[12]{};
 	double travel_[3]{};  // The camera's way through the world, added up.
 	double driveTime_ = 0.0;
+	float speed_ = 0.0f, turn_ = 0.0f;
 	float worldSun_[3]{};
 	bool haveWorldSun_ = false;
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.

@@ -91,6 +91,9 @@ constexpr float DUST_RADIUS = 0.04f;
 constexpr double KEPT_RADIUS = 40.0;
 constexpr double KEPT_SECONDS = 30.0;
 constexpr size_t MAX_KEPT_FLOATS = 24000 * 5;
+// Taking a bend, the picture leans by ROLL_DEGREES at this turn and speed.
+constexpr float LEAN_FULL_TURN = 0.7f;   // Radians per second.
+constexpr float LEAN_FULL_SPEED = 8.0f;  // Units per second.
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
@@ -873,6 +876,8 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// After the blur, which would smear them with what is behind. Space has no air.
 			if (generic_ || AirAround())
 				ApplyDust(draw, fbman, copied);
+			if (driving_)
+				ApplyRoll(draw, fbman);
 			// Last, so that everything in the scene banks together. The HUD comes after and stays level.
 			if (!generic_) {
 				UpdateRoll();
@@ -2330,10 +2335,27 @@ void RemasterGLES::UpdateDriving() {
 	if (!std::includes(movers_.begin(), movers_.end(), moversNow_.begin(), moversNow_.end()))
 		farValid_ = false;
 	movers_.swap(moversNow_);
+	float speed = 0.0f, turn = 0.0f;
 	if (dt > 0.001f && plausible) {
 		for (int i = 0; i < 3; i++)
 			travel_[i] += move[i];
+		speed = sqrtf(Dot(move, move)) / dt;
+		// The turn: how far the old line of sight has swung to the side.
+		float ahead[3];
+		for (int i = 0; i < 3; i++)
+			ahead[i] = viewBefore_[i * 3 + 2];
+		const float side = view_[0] * ahead[0] + view_[3] * ahead[1] + view_[6] * ahead[2];
+		if (std::fabs(side) < 0.2f)
+			turn = side / dt;
 	}
+	if (dt > 0.0f) {
+		const float follow = 1.0f - expf(-dt * 4.0f);
+		speed_ += (speed - speed_) * follow;
+		turn_ += (turn - turn_) * follow;
+	}
+	// Into the bend, and level when standing or going straight.
+	bank_ = std::max(-1.0f, std::min(turn_ / LEAN_FULL_TURN, 1.0f)) * std::min(speed_ / LEAN_FULL_SPEED, 1.0f) *
+		ROLL_DEGREES * 3.14159265f / 180.0f;
 	memcpy(viewBefore_, view_, sizeof(viewBefore_));
 	seenBefore_.swap(seenNow_);
 	seenNow_.clear();
