@@ -252,6 +252,12 @@ private:
 	float lastView_[12]{};
 	double lastTravel_[3]{};
 	void KeepShadows();
+	bool ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	Draw::Pipeline *grass_ = nullptr;
+	Draw::Buffer *grassBuffer_ = nullptr;
+	// The box around the player's car in camera space: this frame's as it is drawn, and the last one's.
+	float carLowNow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHighNow_[3]{ -1000.0f, -1000.0f, -1000.0f };
+	float carLow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHigh_[3]{ -1000.0f, -1000.0f, -1000.0f };
 	float viewBefore_[12]{};
 	double travel_[3]{};  // The camera's way through the world, added up.
 	double driveTime_ = 0.0;
