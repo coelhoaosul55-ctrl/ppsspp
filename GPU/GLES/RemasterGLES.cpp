@@ -95,8 +95,8 @@ constexpr size_t MAX_KEPT_FLOATS = 24000 * 5;
 constexpr float LEAN_FULL_TURN = 0.7f;   // Radians per second.
 constexpr float LEAN_FULL_SPEED = 8.0f;  // Units per second.
 // Grass beside the road, in world units.
-constexpr int GRASS_TUFTS = 34000;
-constexpr float GRASS_BOX = 76.0f;
+constexpr int GRASS_TUFTS = 40000;
+constexpr float GRASS_BOX = 120.0f;
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
@@ -157,7 +157,7 @@ void main() {
   vec2 at = vec2(0.0);
   bool there = true;
   // Up or down to the ground that is really there, which takes two looks.
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     root = u_east.xyz * spot.x + u_north.xyz * spot.y + u_up.xyz * height;
     at = screenAt(root);
     there = root.z < -1.0 && at.x > 0.0 && at.x < 1.0 && at.y > 0.0 && at.y < 1.0;
@@ -165,19 +165,21 @@ void main() {
     float d = texture(s_depth, at * u_region.xy).r;
     there = d * 65536.0 >= 2.0;
     ground = positionAt(at, d);
-    height = clamp(dot(ground, u_up.xyz), u_up.w - 1.2, u_up.w + 1.2);
+    // The land rises and falls more the farther it is from the car.
+    float slope = 1.2 + 0.07 * max(-ground.z - 10.0, 0.0);
+    height = clamp(dot(ground, u_up.xyz), u_up.w - slope, u_up.w + slope);
   }
   float far = -root.z;
-  there = there && length(ground - root) < 0.35 + 0.02 * far;
+  there = there && length(ground - root) < 0.35 + 0.035 * far;
   vec3 c = there ? texture(s_color, at * u_region.xy).rgb : vec3(0.0);
   float green = c.g - max(c.r * 0.98, c.b);
   there = there && green > 0.022 && c.g > c.b * 1.1 && c.g < 0.72;
-  float fade = 1.0 - smoothstep(46.0, 60.0, far);
+  float fade = 1.0 - smoothstep(75.0, 95.0, far);
   float own = fract(a_position.z * 7.31);
-  float tall = (0.2 + 0.16 * own) * fade;
+  float tall = (0.2 + 0.16 * own) * (1.0 + smoothstep(15.0, 60.0, far) * 0.7) * fade;
   float side = a_texcoord0.x, up = a_texcoord0.y;
   // Wider far off, or it would be thinner than a pixel.
-  vec3 p = root + vec3(side * max(tall * 1.15, far * 0.006), 0.0, 0.0) + u_up.xyz * (up * tall - 0.02);
+  vec3 p = root + vec3(side * max(tall * 1.15, far * 0.012), 0.0, 0.0) + u_up.xyz * (up * tall - 0.02);
   v_color = c * (0.9 + 0.22 * fract(a_position.z * 31.0));
   v_uv = vec3(side, up, own);
   v_far = far;
@@ -205,7 +207,7 @@ void main() {
     float t = v_uv.y / (0.4 + 0.6 * fract(h * 7.7));
     if (t >= 1.0) continue;
     float middle = (float(i) + 0.5) / 9.0 * 1.6 - 0.8 + (h - 0.5) * 0.2 + (fract(h * 13.1) - 0.5) * 0.7 * t * t;
-    float wide = 0.085 * (1.0 - t * t) + 0.01;
+    float wide = max(0.085 * (1.0 - t * t) + 0.01, soft * 0.6);
     float here = 1.0 - smoothstep(wide - soft, wide + soft, abs(v_uv.x - middle));
     if (here > cover) { cover = here; along = t; shade = 0.86 + 0.28 * fract(h * 23.7); }
   }
@@ -2466,12 +2468,21 @@ void RemasterGLES::UpdateDriving() {
 			move[i] = moves[i][moves[i].size() / 2];
 		}
 	}
-	const bool plausible = Dot(move, move) < 8.0f * 8.0f;
+	bool plausible = Dot(move, move) < 8.0f * 8.0f;
+	// A frame or two that cannot be measured are taken to go on as before.
+	if (enough && plausible) {
+		memcpy(lastMove_, move, sizeof(lastMove_));
+		lostFrames_ = 0;
+	} else if (++lostFrames_ < 3) {
+		memcpy(move, lastMove_, sizeof(move));
+		plausible = true;
+	}
 	// The camera jumped, or nothing is as it was: what was kept is of another place.
-	if (!enough || !plausible) {
+	if (lostFrames_ >= 3) {
 		farValid_ = false;
 		kept_.clear();
 		lastDraws_.clear();
+		memset(lastMove_, 0, sizeof(lastMove_));
 	}
 	// What goes some other way than the rest is moving by itself. Models drawn more than once cannot be told
 	// apart, and count as still.
@@ -2528,10 +2539,9 @@ void RemasterGLES::UpdateDriving() {
 bool RemasterGLES::ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
-	if (failed_ || !grass_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
+	if (carLow_[0] <= carHigh_[0] ? false : !haveRoad_)
 		return false;
-	// The road is found from the car.
-	if (carLow_[0] > carHigh_[0])
+	if (failed_ || !grass_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
 		return false;
 	int w, h;
 	float scale;
@@ -2585,7 +2595,13 @@ bool RemasterGLES::ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon 
 		ub.east[i] = view_[east * 3 + i];
 		ub.north[i] = view_[north * 3 + i];
 	}
-	ub.up[3] = ub.up[0] * (carLow_[0] + carHigh_[0]) * 0.5f + ub.up[1] * carLow_[1] + ub.up[2] * (carLow_[2] + carHigh_[2]) * 0.5f;
+	// The road is found from the car, and remembered: it goes unseen for a frame now and then.
+	if (carLow_[0] <= carHigh_[0]) {
+		const float road = ub.up[0] * (carLow_[0] + carHigh_[0]) * 0.5f + ub.up[1] * carLow_[1] + ub.up[2] * (carLow_[2] + carHigh_[2]) * 0.5f;
+		road_ = haveRoad_ ? road_ + (road - road_) * 0.15f : road;
+		haveRoad_ = true;
+	}
+	ub.up[3] = road_;
 	ub.at[0] = (float)fmod(travel_[east], (double)GRASS_BOX);
 	ub.at[1] = (float)fmod(travel_[north], (double)GRASS_BOX);
 	ub.at[2] = -view_[east * 3 + 2] * GRASS_BOX * 0.4f;
@@ -2693,6 +2709,7 @@ void RemasterGLES::KeepShadows() {
 	memcpy(lastView_, view_, sizeof(lastView_));
 	memcpy(lastTravel_, travel_, sizeof(lastTravel_));
 
+	keptTriangles_ = 0;
 	for (const KeptDraw &kept : kept_) {
 		if ((kept.texture && !textures.count(kept.texture)) || casters_.size() + kept.triangles.size() > MAX_LIVE_FLOATS)
 			continue;
@@ -2705,6 +2722,7 @@ void RemasterGLES::KeepShadows() {
 			memcpy(&casters_[i], p, sizeof(p));
 		}
 		casterBatches_.push_back({ start / 5, kept.texture, kept.alphaRef, false });
+		keptTriangles_ += kept.triangles.size() / 15;
 	}
 }
 
@@ -2781,7 +2799,8 @@ bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerC
 	}
 
 	// The reach for the next frame. It moves a little at a time, so that the edge is not seen to jump.
-	const size_t cast = casters.size() / 15;
+	// What was kept does not count: it would shorten the reach, which then lets it go, and so on.
+	const size_t cast = casters.size() / 15 - keptTriangles_;
 	if (cast > LIVE_BUDGET)
 		reach_ = std::max(LIVE_MIN_REACH, reach_ - 0.02f);
 	else if (cast < LIVE_BUDGET * 3 / 4)

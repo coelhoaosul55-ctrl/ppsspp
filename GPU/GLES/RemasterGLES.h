@@ -249,12 +249,15 @@ private:
 		std::vector<float> triangles;  // x, y, z from where it was seen, and u, v.
 	};
 	std::vector<KeptDraw> kept_;
+	size_t keptTriangles_ = 0;  // How many of this frame's casters are kept ones.
 	float lastView_[12]{};
 	double lastTravel_[3]{};
 	void KeepShadows();
 	bool ApplyGrass(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	Draw::Pipeline *grass_ = nullptr;
 	Draw::Buffer *grassBuffer_ = nullptr;
+	float road_ = 0.0f;  // The height of the road under the car, in camera space.
+	bool haveRoad_ = false;
 	// The box around the player's car in camera space: this frame's as it is drawn, and the last one's.
 	float carLowNow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHighNow_[3]{ -1000.0f, -1000.0f, -1000.0f };
 	float carLow_[3]{ 1000.0f, 1000.0f, 1000.0f }, carHigh_[3]{ -1000.0f, -1000.0f, -1000.0f };
@@ -262,6 +265,8 @@ private:
 	double travel_[3]{};  // The camera's way through the world, added up.
 	double driveTime_ = 0.0;
 	float speed_ = 0.0f, turn_ = 0.0f;
+	float lastMove_[3]{};
+	int lostFrames_ = 0;
 	float worldSun_[3]{};
 	bool haveWorldSun_ = false;
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
