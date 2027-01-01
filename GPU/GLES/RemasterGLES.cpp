@@ -87,9 +87,10 @@ constexpr int LIVE_RELIEF = 60;
 constexpr int DUST_COUNT = 900;
 constexpr float DUST_BOX = 28.0f;
 constexpr float DUST_RADIUS = 0.04f;
-constexpr float HANDHELD_FULL_SPEED = 40.0f;  // Units per second.
-constexpr float HANDHELD_FULL_TURN = 0.7f;    // Radians per second.
-constexpr float HANDHELD_MARGIN = 0.025f;
+// What a driving game stops drawing keeps casting until the camera has gone this far, or this long.
+constexpr double KEPT_RADIUS = 40.0;
+constexpr double KEPT_SECONDS = 30.0;
+constexpr size_t MAX_KEPT_FLOATS = 24000 * 5;
 constexpr int SNOW_COUNT = 7000;
 constexpr float SNOW_BOX = 36.0f;
 constexpr float SNOW_RADIUS = 0.05f;
@@ -234,7 +235,7 @@ out vec4 fragColor;
 void main() {
   vec2 p = (v_at - 0.5) * u_size.xy;
   vec2 q = vec2(u_turn.x * p.x - u_turn.y * p.y, u_turn.y * p.x + u_turn.x * p.y) * u_turn.z;
-  fragColor = texture(s_color, ((q + u_size.zw) / u_size.xy + 0.5) * u_region.xy);
+  fragColor = texture(s_color, (q / u_size.xy + 0.5) * u_region.xy);
 }
 )";
 
@@ -674,6 +675,9 @@ void RemasterGLES::DeviceLost() {
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	farValid_ = false;
+	kept_.clear();
+	lastDraws_.clear();
+	liveDraws_.clear();
 	if (blur_) { blur_->Release(); blur_ = nullptr; }
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
@@ -826,6 +830,7 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 		if (generic_ && sceneDraws_ < MIN_SCENE_DRAWS && gstate.isClearModeDepthMask()) {
 			casters_.clear();
 			casterBatches_.clear();
+			liveDraws_.clear();
 		}
 		return;
 	}
@@ -868,10 +873,6 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			// After the blur, which would smear them with what is behind. Space has no air.
 			if (generic_ || AirAround())
 				ApplyDust(draw, fbman, copied);
-			if (driving_) {
-				UpdateHandheld();
-				ApplyRoll(draw, fbman);
-			}
 			// Last, so that everything in the scene banks together. The HUD comes after and stays level.
 			if (!generic_) {
 				UpdateRoll();
@@ -1941,7 +1942,7 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	// Too little to see is not worth a copy of the picture.
-	if ((std::fabs(bank_) < 0.0005f && std::fabs(shakeX_) + std::fabs(shakeY_) < 0.05f) || failed_ || !vfb || !vfb->fbo)
+	if (std::fabs(bank_) < 0.0005f || failed_ || !vfb || !vfb->fbo)
 		return false;
 	if (!roll_ && !CreateObjects(draw)) {
 		failed_ = true;
@@ -1959,10 +1960,7 @@ bool RemasterGLES::ApplyRoll(Draw::DrawContext *draw, FramebufferManagerCommon *
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
 	ub.turn[0] = cosf(bank_);
 	ub.turn[1] = sinf(bank_);
-	// The shake needs a margin of its own, so as never to show past the picture's edge.
-	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height) + (driving_ ? HANDHELD_MARGIN * moving_ : 0.0f));
-	ub.size[2] = shakeX_;
-	ub.size[3] = shakeY_;
+	ub.turn[2] = 1.0f / (ub.turn[0] + std::fabs(ub.turn[1]) * vfb->width / std::max(1.0f, (float)vfb->height));
 	ub.size[0] = vfb->width; ub.size[1] = vfb->height;
 
 	static const float triangle[] = {
@@ -2195,6 +2193,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		texture = nullptr;
 	const size_t start = casters_.size() / 5;
 	bool moves = false;
+	uint64_t key = 0;
 	if (casters_.size() >= MAX_LIVE_FLOATS)
 		return;
 	int lower, upper;
@@ -2221,7 +2220,7 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		// The first vertex, known again next frame by where the model has it.
 		u32 bits[3];
 		memcpy(bits, positions + (size_t)lower * stride, 12);
-		const uint64_t key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
+		key = ((uint64_t)bits[0] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)bits[1] << 21) ^ bits[2] ^ ((uint64_t)count << 40);
 		Seen seen;
 		memcpy(seen.p, scratch_.data(), sizeof(seen.p));
 		seenNow_.push_back({ key, seen });
@@ -2254,6 +2253,21 @@ void RemasterGLES::AddLiveCaster(GEPrimitiveType prim, const u8 *positions, cons
 		return;
 	if (casterBatches_.empty() || casterBatches_.back().texture != texture || casterBatches_.back().alphaRef != alphaRef || casterBatches_.back().moves != moves)
 		casterBatches_.push_back({ start, texture, alphaRef, moves });
+	if (driving_ && !moves) {
+		float lo[3], hi[3];
+		memcpy(lo, scratch_.data(), sizeof(lo));
+		memcpy(hi, scratch_.data(), sizeof(hi));
+		for (size_t i = 5; i < scratch_.size(); i += 5) {
+			for (int k = 0; k < 3; k++) {
+				lo[k] = std::min(lo[k], scratch_[i + k]);
+				hi[k] = std::max(hi[k], scratch_[i + k]);
+			}
+		}
+		LiveDraw draw{ key, start, casters_.size() / 5, texture, alphaRef };
+		for (int k = 0; k < 3; k++)
+			draw.center[k] = (lo[k] + hi[k]) * 0.5f;
+		liveDraws_.push_back(draw);
+	}
 }
 
 // Follows the camera from how what stands still seems to move, as some games move their origin around.
@@ -2287,8 +2301,11 @@ void RemasterGLES::UpdateDriving() {
 	}
 	const bool plausible = Dot(move, move) < 8.0f * 8.0f;
 	// The camera jumped, or nothing is as it was: what was kept is of another place.
-	if (!enough || !plausible)
+	if (!enough || !plausible) {
 		farValid_ = false;
+		kept_.clear();
+		lastDraws_.clear();
+	}
 	// What goes some other way than the rest is moving by itself. Models drawn more than once cannot be told
 	// apart, and count as still.
 	moversNow_.clear();
@@ -2313,23 +2330,9 @@ void RemasterGLES::UpdateDriving() {
 	if (!std::includes(movers_.begin(), movers_.end(), moversNow_.begin(), moversNow_.end()))
 		farValid_ = false;
 	movers_.swap(moversNow_);
-	float speed = 0.0f, turn = 0.0f;
 	if (dt > 0.001f && plausible) {
 		for (int i = 0; i < 3; i++)
 			travel_[i] += move[i];
-		speed = sqrtf(Dot(move, move)) / dt;
-		// The turn: how far the old line of sight has swung to the side.
-		float ahead[3];
-		for (int i = 0; i < 3; i++)
-			ahead[i] = viewBefore_[i * 3 + 2];
-		const float side = view_[0] * ahead[0] + view_[3] * ahead[1] + view_[6] * ahead[2];
-		if (std::fabs(side) < 0.2f)
-			turn = side / dt;
-	}
-	if (dt > 0.0f) {
-		const float follow = 1.0f - expf(-dt * 4.0f);
-		speed_ += (speed - speed_) * follow;
-		turn_ += (turn - turn_) * follow;
 	}
 	memcpy(viewBefore_, view_, sizeof(viewBefore_));
 	seenBefore_.swap(seenNow_);
@@ -2337,28 +2340,109 @@ void RemasterGLES::UpdateDriving() {
 
 }
 
-// A camera held by hand, while driving: it leans into turns and trembles.
-// Standing still it is steady.
-void RemasterGLES::UpdateHandheld() {
-	const float fast = std::max(0.0f, std::min(speed_ / HANDHELD_FULL_SPEED, 1.0f));
-	// Comes in gradually, and not for the little that the measure of speed may wobble.
-	moving_ = std::max(0.0f, std::min((speed_ - 1.0f) / 4.0f, 1.0f));
-	const double t = CoreTiming::GetGlobalTimeUs() * 0.000001;
-	// Waves that do not line up, so it does not look like a pattern.
-	auto wander = [t](double a, double b, double c) {
-		return (float)(sin(t * a) * 0.55 + sin(t * b + 1.7) * 0.3 + sin(t * c + 4.1) * 0.15);
+// A driving game only draws what the camera sees, so what has just gone past it would stop casting. Its
+// triangles are taken from the last frame and kept while the camera stays near. World positions here are
+// those of driving: the camera's way added up, without the view's own translation.
+void RemasterGLES::KeepShadows() {
+	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
+	auto toWorld = [](const float *view, const double *travel, const float *p, double *out) {
+		for (int i = 0; i < 3; i++)
+			out[i] = travel[i] + Dot(&view[i * 3], p);
 	};
-	const float amount = moving_ * (0.6f + 1.9f * fast);
-	shakeX_ = amount * wander(2.3, 5.9, 13.1);
-	shakeY_ = amount * wander(2.9, 7.3, 17.0);
-	const float lean = std::max(-1.0f, std::min(turn_ / HANDHELD_FULL_TURN, 1.0f)) * ROLL_DEGREES * std::min(speed_ / 8.0f, 1.0f);
-	bank_ = (lean + moving_ * (0.12f + 0.4f * fast) * wander(1.9, 4.7, 11.3)) * 3.14159265f / 180.0f;
+	auto toCamera = [this](const double *world, float *out) {
+		const float d[3] = { (float)(world[0] - travel_[0]), (float)(world[1] - travel_[1]), (float)(world[2] - travel_[2]) };
+		for (int k = 0; k < 3; k++)
+			out[k] = view_[k] * d[0] + view_[3 + k] * d[1] + view_[6 + k] * d[2];
+	};
+	// Well inside the picture: what belongs there and is not drawn is gone.
+	auto inSight = [&](const double *world) {
+		float v[3];
+		toCamera(world, v);
+		const float w = proj_[11] * v[2];
+		if (w < 0.5f)
+			return false;
+		const float x = (proj_[0] * v[0] + proj_[8] * v[2]) / w, y = (proj_[5] * v[1] + proj_[9] * v[2]) / w;
+		return std::fabs(x) < 0.85f && std::fabs(y) < 0.85f;
+	};
+	auto apart = [](const double *a, const double *b) {
+		return (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]);
+	};
+
+	for (LiveDraw &draw : liveDraws_)
+		toWorld(view_, travel_, draw.center, draw.world);
+	std::sort(liveDraws_.begin(), liveDraws_.end(), [](const LiveDraw &a, const LiveDraw &b) { return a.key < b.key; });
+	auto drawnNow = [&](uint64_t key, const double *world) {
+		auto it = std::lower_bound(liveDraws_.begin(), liveDraws_.end(), key, [](const LiveDraw &draw, uint64_t value) { return draw.key < value; });
+		for (; it != liveDraws_.end() && it->key == key; ++it) {
+			if (apart(it->world, world) < 2.0 * 2.0)
+				return true;
+		}
+		return false;
+	};
+	kept_.erase(std::remove_if(kept_.begin(), kept_.end(), [&](const KeptDraw &kept) {
+		return now - kept.time > KEPT_SECONDS || apart(travel_, kept.seenFrom) > KEPT_RADIUS * KEPT_RADIUS ||
+			drawnNow(kept.key, kept.center) || inSight(kept.center);
+	}), kept_.end());
+
+	// frameCasters_ still holds the last frame's triangles.
+	for (const LiveDraw &draw : lastDraws_) {
+		if (drawnNow(draw.key, draw.world) || inSight(draw.world) || draw.end * 5 > frameCasters_.size())
+			continue;
+		KeptDraw kept{ draw.key };
+		memcpy(kept.center, draw.world, sizeof(kept.center));
+		memcpy(kept.seenFrom, lastTravel_, sizeof(kept.seenFrom));
+		kept.time = now;
+		kept.texture = draw.texture;
+		kept.alphaRef = draw.alphaRef;
+		kept.triangles.assign(frameCasters_.begin() + draw.first * 5, frameCasters_.begin() + draw.end * 5);
+		for (size_t i = 0; i < kept.triangles.size(); i += 5) {
+			double world[3];
+			toWorld(lastView_, lastTravel_, &kept.triangles[i], world);
+			for (int k = 0; k < 3; k++)
+				kept.triangles[i + k] = (float)(world[k] - lastTravel_[k]);
+		}
+		kept_.push_back(std::move(kept));
+	}
+	// The oldest make room.
+	size_t floats = 0;
+	for (size_t i = kept_.size(); i > 0; i--) {
+		floats += kept_[i - 1].triangles.size();
+		if (floats > MAX_KEPT_FLOATS) {
+			kept_.erase(kept_.begin(), kept_.begin() + i);
+			break;
+		}
+	}
+
+	// A texture is only sure to exist while this frame draws with it too.
+	std::unordered_set<GLRTexture *> textures;
+	for (const CasterBatch &batch : casterBatches_)
+		textures.insert(batch.texture);
+	lastDraws_ = liveDraws_;
+	liveDraws_.clear();
+	memcpy(lastView_, view_, sizeof(lastView_));
+	memcpy(lastTravel_, travel_, sizeof(lastTravel_));
+
+	for (const KeptDraw &kept : kept_) {
+		if ((kept.texture && !textures.count(kept.texture)) || casters_.size() + kept.triangles.size() > MAX_LIVE_FLOATS)
+			continue;
+		const size_t start = casters_.size();
+		casters_.insert(casters_.end(), kept.triangles.begin(), kept.triangles.end());
+		for (size_t i = start; i < casters_.size(); i += 5) {
+			const double world[3] = { kept.seenFrom[0] + casters_[i], kept.seenFrom[1] + casters_[i + 1], kept.seenFrom[2] + casters_[i + 2] };
+			float p[3];
+			toCamera(world, p);
+			memcpy(&casters_[i], p, sizeof(p));
+		}
+		casterBatches_.push_back({ start / 5, kept.texture, kept.alphaRef, false });
+	}
 }
 
 // Draws this frame's casters from the sun, then darkens the finished scene where the sun does not reach.
 // Nothing is carried between frames, so the shadows do not lag behind moving things.
 bool RemasterGLES::ApplyLiveShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
+	if (driving_)
+		KeepShadows();
 	// Swapped, not copied or freed, so that the memory serves again next frame.
 	std::vector<float> &casters = frameCasters_;
 	casters.swap(casters_);

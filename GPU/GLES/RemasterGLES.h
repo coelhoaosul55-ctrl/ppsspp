@@ -210,7 +210,7 @@ private:
 	std::vector<CasterRange> casterRanges_[2];
 	float gameSun_[3]{};       // Toward the game's brightest directional light.
 	float liveSun_[3]{ -0.5f, 0.7f, 0.5f };  // The sun the live shadows last used, in camera space.
-	// A driving game: what the hand-held camera needs.
+	// A driving game: how the camera goes through the world.
 	void UpdateDriving();
 	// The wide shadow map as it was last drawn, to be looked into from later frames.
 	bool farValid_ = false;
@@ -224,7 +224,6 @@ private:
 	float player_[3]{};     // Where the player's model was last found, in the world.
 	bool havePlayer_ = false;
 	void FindPlayer();
-	void UpdateHandheld();
 	struct Seen {
 		float p[3];
 	};
@@ -232,14 +231,32 @@ private:
 	std::vector<float> moves_[3];
 	float reach_ = 1.0f;  // How much of the live shadows' full reach is in use.
 	bool driving_ = false;
+	// One still draw that casts, noted so that it can be kept when the game leaves it out.
+	struct LiveDraw {
+		uint64_t key;        // The same mesh again.
+		size_t first, end;   // Its vertices in the casters.
+		GLRTexture *texture;
+		float alphaRef;
+		float center[3];     // In camera space.
+		double world[3];     // In the world, as far as driving knows it.
+	};
+	std::vector<LiveDraw> liveDraws_, lastDraws_;
+	struct KeptDraw {
+		uint64_t key;
+		double center[3], seenFrom[3], time;
+		GLRTexture *texture;
+		float alphaRef;
+		std::vector<float> triangles;  // x, y, z from where it was seen, and u, v.
+	};
+	std::vector<KeptDraw> kept_;
+	float lastView_[12]{};
+	double lastTravel_[3]{};
+	void KeepShadows();
 	float viewBefore_[12]{};
 	double travel_[3]{};  // The camera's way through the world, added up.
 	double driveTime_ = 0.0;
-	float speed_ = 0.0f, turn_ = 0.0f;
 	float worldSun_[3]{};
 	bool haveWorldSun_ = false;
-	float shakeX_ = 0.0f, shakeY_ = 0.0f;  // In PSP pixels.
-	float moving_ = 0.0f;                  // 0 standing still, 1 driving.
 	bool gameSunInCamera_ = false;  // Whether that is in camera space rather than world space.
 	int gameSunWeight_ = 0;    // Its brightness, among the lights seen this frame.
 	bool haveGameSun_ = false;
