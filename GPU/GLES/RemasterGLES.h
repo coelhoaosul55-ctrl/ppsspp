@@ -86,16 +86,12 @@ private:
 	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
-	// Returns the copy it made of the picture as it was, or null.
-	Draw::Framebuffer *ApplyMotion(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
-	Draw::Framebuffer *past_[2]{};  // This frame's picture and the last one's, before the blur.
-	int pastAt_ = 0;
-	int motionWidth_ = 0, motionHeight_ = 0;
+	// True if it ran, which leaves the picture as it was and its depth in copy_.
+	bool ApplyMotion(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	float motionView_[12]{};
 	double motionTime_ = 0.0;
-	double playerTime_ = 0.0;
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
-	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, Draw::Framebuffer *colorCopy);
+	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied);
 	void RememberViewport();
 	bool PrepareWipe(Draw::DrawContext *draw, int w, int h);
 	Draw::Pipeline *wipe_ = nullptr;

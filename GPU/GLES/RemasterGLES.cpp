@@ -87,13 +87,15 @@ constexpr float DUST_RADIUS = 0.04f;
 constexpr float LEAN_FULL_TURN = 0.7f;   // Radians per second.
 constexpr float LEAN_FULL_SPEED = 8.0f;  // Units per second.
 // Motion blur, in PSP pixels. The camera's turn in one frame, less a little that is left alone, times
-// MOTION_SHARE, up to MOTION_MAX. The trail of the last picture goes away as the turn grows to MOTION_NO_TRAIL.
+// MOTION_SHARE, up to MOTION_MAX. That much is for what is far: the smear starts at MOTION_NEAR and is
+// whole from MOTION_FAR, in the level's units or the road's.
 constexpr float MOTION_STILL = 1.0f;
 constexpr float MOTION_SHARE = 0.6f;
 constexpr float MOTION_MAX = 10.0f;
 constexpr float MOTION_CUT = 90.0f;  // More than this is another view, not a turn.
-constexpr float MOTION_TRAIL = 0.2f;
-constexpr float MOTION_NO_TRAIL = 12.0f;
+constexpr float MOTION_NEAR = 9.0f;  // Just beyond the player and the car.
+constexpr float MOTION_FAR = 50.0f;
+constexpr float DRIVE_MOTION_FAR = 70.0f;
 // A driving game's sun shadows: one map around the road ahead, drawn anew in every frame.
 constexpr float DRIVE_AREA = 220.0f;
 constexpr int DRIVE_SIZE = 2048;
@@ -169,16 +171,14 @@ struct MotionUB {
 	float zrow[4];   // m10, m14, m11, m15
 	float vpz[4];    // viewport z center, z scale
 	float region[4]; // used part of the texture (u, v), smear of this frame as a share of the screen (x, y)
-	float mask[4];   // what stays sharp: middle (x, y) and radii (x, y), as shares of the screen
-	float how[4];    // its distance and depth around that, share of the last picture, distance always sharp
+	float range[4];  // distance up to which all stays sharp, distance from which the smear is whole
 };
 
 const UniformBufferDesc motionUBDesc{ sizeof(MotionUB), {
 	{ "u_zrow", -1, 0, UniformType::FLOAT4, offsetof(MotionUB, zrow) },
 	{ "u_vpz", -1, 1, UniformType::FLOAT4, offsetof(MotionUB, vpz) },
 	{ "u_region", -1, 2, UniformType::FLOAT4, offsetof(MotionUB, region) },
-	{ "u_mask", -1, 3, UniformType::FLOAT4, offsetof(MotionUB, mask) },
-	{ "u_how", -1, 4, UniformType::FLOAT4, offsetof(MotionUB, how) },
+	{ "u_range", -1, 3, UniformType::FLOAT4, offsetof(MotionUB, range) },
 } };
 
 const char *const rollVsSource = R"(
@@ -231,46 +231,37 @@ const UniformBufferDesc rollUBDesc{ sizeof(RollUB), {
 	{ "u_size", -1, 2, UniformType::FLOAT4, offsetof(RollUB, size) },
 } };
 
-// Motion blur: a short smear along the way the camera turned, and a faint trail of the last picture, which
-// only shows on what moves. The player, followed by the camera, stays out of the smear.
+// Motion blur: a smear along the way the camera turned, that grows with distance. What is near, the
+// player or the car among it, stays sharp.
 const char *const motionFsSource = R"(
 uniform sampler2D s_depth;
 uniform sampler2D s_color;
-uniform sampler2D s_last;
-uniform vec4 u_zrow, u_vpz, u_region, u_mask, u_how;
+uniform vec4 u_zrow, u_vpz, u_region, u_range;
 in vec2 v_at;
 out vec4 fragColor;
 
-float kept(vec2 at) {
+float amount(vec2 at) {
   float d = texture(s_depth, at * u_region.xy).r;
-  if (d * 65536.0 < 2.0) return 0.0;  // Sky.
+  if (d * 65536.0 < 2.0) return 1.0;  // Sky.
   float n = (d * 65536.0 - u_vpz.x) / u_vpz.y;
   float dist = -(u_zrow.y - n * u_zrow.w) / (n * u_zrow.z - u_zrow.x);
-  float held = 1.0 - smoothstep(u_how.y, u_how.y * 1.4, abs(dist - u_how.x));
-  held *= 1.0 - smoothstep(0.8, 1.15, length((at - u_mask.xy) / u_mask.zw));
-  return max(held, 1.0 - smoothstep(u_how.w, u_how.w * 1.4, dist));
+  return smoothstep(u_range.x, u_range.y, dist);
 }
 void main() {
-  vec2 uv = v_at * u_region.xy;
-  vec4 color = texture(s_color, uv);
-  vec3 result = color.rgb;
-  if (u_region.z != 0.0 || u_region.w != 0.0) {
-    float own = kept(v_at);
-    if (own < 0.99) {
-      vec3 sum = color.rgb;
-      float total = 1.0;
-      for (int k = 0; k < 8; k++) {
-        float t = (float(k) + 0.5) / 8.0 - 0.5;
-        vec2 at = clamp(v_at + u_region.zw * t * (1.0 - own), vec2(0.001), vec2(0.998));
-        // Sharp foreground must not bleed into the smeared background.
-        float weight = 1.0 - kept(at);
-        sum += texture(s_color, at * u_region.xy).rgb * weight;
-        total += weight;
-      }
-      result = sum / total;
-    }
+  vec4 color = texture(s_color, v_at * u_region.xy);
+  float own = amount(v_at);
+  if (own <= 0.02) { fragColor = color; return; }
+  vec3 sum = color.rgb;
+  float total = 1.0;
+  for (int k = 0; k < 8; k++) {
+    float t = (float(k) + 0.5) / 8.0 - 0.5;
+    vec2 at = clamp(v_at + u_region.zw * t * own, vec2(0.001), vec2(0.998));
+    // Sharp foreground must not bleed into the smeared background.
+    float weight = min(1.0, amount(at) * 4.0);
+    sum += texture(s_color, at * u_region.xy).rgb * weight;
+    total += weight;
   }
-  fragColor = vec4(mix(result, texture(s_last, uv).rgb, u_how.z), color.a);
+  fragColor = vec4(sum / total, color.a);
 }
 )";
 
@@ -632,7 +623,7 @@ bool RemasterGLES::CreateObjects(Draw::DrawContext *draw) {
 		roll_ = draw->CreateGraphicsPipeline(rollDesc, "remaster_roll");
 		ShaderModule *motionFs = compile(ShaderStage::Fragment, motionFsSource, "remaster_motion_fs");
 		if (motionFs) {
-			static const SamplerDef motionSamplers[] = { { 0, "s_depth" }, { 1, "s_color" }, { 2, "s_last" } };
+			static const SamplerDef motionSamplers[] = { { 0, "s_depth" }, { 1, "s_color" } };
 			PipelineDesc motionDesc{ Primitive::TRIANGLE_LIST, { rollVs, motionFs }, blurLayout, noDepth, colorOnly, raster, &motionUBDesc, motionSamplers };
 			motion_ = draw->CreateGraphicsPipeline(motionDesc, "remaster_motion");
 			motionFs->Release();
@@ -695,10 +686,6 @@ void RemasterGLES::DeviceLost() {
 	if (caster_) { caster_->Release(); caster_ = nullptr; }
 	if (erase_) { erase_->Release(); erase_ = nullptr; }
 	if (motion_) { motion_->Release(); motion_ = nullptr; }
-	for (Draw::Framebuffer *&past : past_) {
-		if (past) { past->Release(); past = nullptr; }
-	}
-	motionWidth_ = motionHeight_ = 0;
 	motionTime_ = 0.0;
 	if (ground_) { ground_->Release(); ground_ = nullptr; }
 	if (noise_) { noise_->Release(); noise_ = nullptr; }
@@ -889,12 +876,12 @@ void RemasterGLES::OnFlush(Draw::DrawContext *draw, FramebufferManagerCommon *fb
 			else if (generic_)
 				ApplyLiveShadows(draw, fbman);
 			// Only where the camera is known to be the player's: the levels of one game, the road of the other.
-			Draw::Framebuffer *colorCopy = nullptr;
+			bool copied = false;
 			if (driving_ || (!generic_ && LevelInView()))
-				colorCopy = ApplyMotion(draw, fbman);
+				copied = ApplyMotion(draw, fbman);
 			// After the blur, which would smear them with what is behind. Space has no air.
 			if (generic_ || AirAround())
-				ApplyDust(draw, fbman, colorCopy);
+				ApplyDust(draw, fbman, copied);
 			if (driving_)
 				ApplyRoll(draw, fbman);
 			// Last, so that everything in the scene banks together. The HUD comes after and stays level.
@@ -1251,7 +1238,6 @@ void RemasterGLES::FindPlayer() {
 		best = ahead + 3.0f * aside;
 		memcpy(player_, piece.center, sizeof(player_));
 		havePlayer_ = true;
-		playerTime_ = CoreTiming::GetGlobalTimeUs() * 0.000001;
 	}
 }
 
@@ -1838,38 +1824,25 @@ void RemasterGLES::ApplyUniforms(Draw::DrawContext *draw, GLRenderManager *rende
 	render->SetTextureDepthCompare(SHADOW_SLOT);
 }
 
-Draw::Framebuffer *RemasterGLES::ApplyMotion(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
+bool RemasterGLES::ApplyMotion(Draw::DrawContext *draw, FramebufferManagerCommon *fbman) {
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f)
-		return nullptr;
+		return false;
 	if (!motion_ && !CreateObjects(draw)) {
 		failed_ = true;
-		return nullptr;
+		return false;
 	}
 	int w, h;
 	float scale;
 	if (!PrepareCopy(draw, vfb, &w, &h, &scale))
-		return nullptr;
-	if (w != motionWidth_ || h != motionHeight_) {
-		for (Framebuffer *&past : past_) {
-			if (past)
-				past->Release();
-			past = draw->CreateFramebuffer({ w, h, 1, 1, 0, false, "remaster_past" });
-		}
-		motionWidth_ = w;
-		motionHeight_ = h;
-		motionTime_ = 0.0;
-	}
-	if (!past_[0] || !past_[1])
-		return nullptr;
-
+		return false;
 	// The game's clock, which stands still with the game.
 	const double now = CoreTiming::GetGlobalTimeUs() * 0.000001;
-	bool follows = motionTime_ != 0.0 && now - motionTime_ >= 0.0 && now - motionTime_ < 0.2;
+	const bool follows = motionTime_ != 0.0 && now - motionTime_ >= 0.0 && now - motionTime_ < 0.2;
 
 	// Where the middle of the view was a frame ago tells how far the picture has swung since.
-	float smearX = 0.0f, smearY = 0.0f, trail = 0.0f;
+	float smearX = 0.0f, smearY = 0.0f;
 	if (follows) {
 		const float ahead[3] = { -view_[2], -view_[5], -view_[8] };
 		float then[3];
@@ -1880,29 +1853,20 @@ Draw::Framebuffer *RemasterGLES::ApplyMotion(Draw::DrawContext *draw, Framebuffe
 			const float dx = ((proj_[0] * then[0] + proj_[8] * then[2]) / cw - -proj_[8] / middle) * vpXScale_;
 			const float dy = ((proj_[5] * then[1] + proj_[9] * then[2]) / cw - -proj_[9] / middle) * vpYScale_;
 			const float moved = sqrtf(dx * dx + dy * dy);
-			if (moved < MOTION_CUT) {
-				const float length = std::min(std::max(0.0f, moved - MOTION_STILL) * MOTION_SHARE, MOTION_MAX);
-				if (length > 0.0f) {
-					smearX = dx / moved * length;
-					smearY = dy / moved * length;
-				}
-				// A trail of a view that has swung far would be a second picture.
-				trail = MOTION_TRAIL * std::max(0.0f, 1.0f - moved / MOTION_NO_TRAIL);
-			} else {
-				follows = false;
+			const float length = std::min(std::max(0.0f, moved - MOTION_STILL) * MOTION_SHARE, MOTION_MAX);
+			if (moved < MOTION_CUT && length > 0.0f) {
+				smearX = dx / moved * length;
+				smearY = dy / moved * length;
 			}
-		} else {
-			follows = false;
 		}
 	}
 	memcpy(motionView_, view_, sizeof(motionView_));
 	motionTime_ = now;
 
-	// This frame's picture without the effect, and the last one's.
-	pastAt_ ^= 1;
-	Framebuffer *current = past_[pastAt_];
-	Framebuffer *last = follows ? past_[pastAt_ ^ 1] : current;
-	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, current, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
+	// A camera that holds still costs nothing.
+	if (smearX == 0.0f && smearY == 0.0f)
+		return false;
+	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
 	draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
 
 	const float regionW = std::min((float)w, vfb->width * scale);
@@ -1913,33 +1877,8 @@ Draw::Framebuffer *RemasterGLES::ApplyMotion(Draw::DrawContext *draw, Framebuffe
 	ub.vpz[0] = zCenter_; ub.vpz[1] = zScale_;
 	ub.region[0] = regionW / w; ub.region[1] = regionH / h;
 	ub.region[2] = smearX / vfb->width; ub.region[3] = smearY / vfb->height;
-	ub.how[0] = -1000.0f; ub.how[1] = 1.0f;
-	ub.how[2] = trail;
-	ub.mask[2] = ub.mask[3] = 1.0f;
-	if (driving_) {
-		// The car, low in the middle of the screen, and the inside of it when seen from the seat.
-		ub.mask[0] = 0.5f; ub.mask[1] = 0.7f; ub.mask[2] = 0.24f; ub.mask[3] = 0.28f;
-		ub.how[0] = 6.0f; ub.how[1] = 6.0f; ub.how[3] = 1.5f;
-	} else {
-		ub.how[3] = 1.5f;
-		if (havePlayer_ && now - playerTime_ < 0.25) {
-			float v[3];
-			for (int k = 0; k < 3; k++)
-				v[k] = view_[k] * player_[0] + view_[3 + k] * player_[1] + view_[6 + k] * player_[2] + view_[9 + k];
-			const float cw = proj_[11] * v[2];
-			if (cw > 0.5f) {
-				const float sx = (proj_[0] * v[0] + proj_[8] * v[2]) / cw * vpXScale_ + vpXCenter_ - offsetX_;
-				const float sy = (proj_[5] * v[1] + proj_[9] * v[2]) / cw * vpYScale_ + vpYCenter_ - offsetY_;
-				ub.mask[0] = sx / vfb->width;
-				ub.mask[1] = sy / vfb->height;
-				// A person around the part that was found.
-				ub.mask[2] = 1.0f * std::fabs(proj_[0] * vpXScale_) / cw / vfb->width;
-				ub.mask[3] = 1.6f * std::fabs(proj_[5] * vpYScale_) / cw / vfb->height;
-				ub.how[0] = -v[2];
-				ub.how[1] = 1.2f;
-			}
-		}
-	}
+	ub.range[0] = MOTION_NEAR;
+	ub.range[1] = driving_ ? DRIVE_MOTION_FAR : MOTION_FAR;
 
 	static const float triangle[] = {
 		-1.0f, -1.0f, 0.0f, 0.0f,
@@ -1951,20 +1890,17 @@ Draw::Framebuffer *RemasterGLES::ApplyMotion(Draw::DrawContext *draw, Framebuffe
 	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
 	draw->BindPipeline(motion_);
 	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
-	draw->BindFramebufferAsTexture(current, 1, Aspect::COLOR_BIT, 0);
-	draw->BindFramebufferAsTexture(last, 2, Aspect::COLOR_BIT, 0);
-	SamplerState *samplers[3] = { nearest_, linear_, linear_ };
-	draw->BindSamplerStates(0, 3, samplers);
+	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
+	SamplerState *samplers[2] = { nearest_, linear_ };
+	draw->BindSamplerStates(0, 2, samplers);
 	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
 	draw->DrawUP(triangle, 3);
 
-	draw->BindTexture(2, nullptr);
-	draw->BindTexture(1, nullptr);
 	draw->BindTexture(0, nullptr);
 	draw->Invalidate(InvalidationFlags::CACHED_RENDER_STATE);
 	fbman->RebindFramebuffer("after remaster motion");
 	gstate_c.Dirty(DIRTY_ALL_RENDER_STATE);
-	return current;
+	return true;
 }
 
 // On foot the camera follows close behind the player, whose parts sit in the middle of the view. How fast
@@ -2882,7 +2818,7 @@ void RemasterGLES::RememberViewport() {
 }
 
 // The motes live in the world, so the camera moves through them. They are projected here and drawn as small squares.
-bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, Draw::Framebuffer *colorCopy) {
+bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied) {
 	using namespace Draw;
 	VirtualFramebuffer *vfb = fbman->GetCurrentRenderVFB();
 	if (failed_ || !vfb || !vfb->fbo || zScale_ == 0.0f || proj_[0] == 0.0f || proj_[11] == 0.0f || vpXScale_ == 0.0f || vpYScale_ == 0.0f)
@@ -2962,7 +2898,7 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 
 	// The motion blur, when it ran, has just copied both. The color is only read for the dust, and copying
 	// a whole picture costs a good deal on a phone.
-	if (!colorCopy) {
+	if (!copied) {
 		if (!snow)
 			draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::COLOR_BIT, FB_BLIT_NEAREST, "remaster_color");
 		draw->BlitFramebuffer(vfb->fbo, 0, 0, w, h, copy_, 0, 0, w, h, Aspect::DEPTH_BIT, FB_BLIT_NEAREST, "remaster_depth");
@@ -2987,7 +2923,7 @@ bool RemasterGLES::ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *
 	draw->SetScissorRect(0, 0, (int)regionW, (int)regionH);
 	draw->BindPipeline(dust_);
 	draw->BindFramebufferAsTexture(copy_, 0, Aspect::DEPTH_BIT, 0);
-	draw->BindFramebufferAsTexture(colorCopy ? colorCopy : copy_, 1, Aspect::COLOR_BIT, 0);
+	draw->BindFramebufferAsTexture(copy_, 1, Aspect::COLOR_BIT, 0);
 	draw->BindSamplerStates(0, 1, &nearest_);
 	draw->BindSamplerStates(1, 1, &nearest_);
 	draw->UpdateDynamicUniformBuffer(&ub, sizeof(ub));
