@@ -17,8 +17,8 @@
 
 // Experimental "remaster" effects for the OpenGL ES backend: sun light and sun shadows on the scenery
 // and the models standing in it, texture relief,
-// lights from shots and explosions, and distance blur between the 3D scene and the HUD.
-// Games without level files get sun shadows from what they draw, and the distance blur.
+// lights from shots and explosions, and motion blur between the 3D scene and the HUD.
+// Games without level files get sun shadows from what they draw.
 #pragma once
 
 #include <unordered_map>
@@ -86,9 +86,16 @@ private:
 	void LoadDiscMaps();
 	void UpdateShadows(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
 	bool BakeShadowMap(Draw::DrawContext *draw, const RemasterMap &map);
-	bool ApplyBlur(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	// Returns the copy it made of the picture as it was, or null.
+	Draw::Framebuffer *ApplyMotion(Draw::DrawContext *draw, FramebufferManagerCommon *fbman);
+	Draw::Framebuffer *past_[2]{};  // This frame's picture and the last one's, before the blur.
+	int pastAt_ = 0;
+	int motionWidth_ = 0, motionHeight_ = 0;
+	float motionView_[12]{};
+	double motionTime_ = 0.0;
+	double playerTime_ = 0.0;
 	// Motes drifting in the air around the camera, hidden by whatever is in front of them.
-	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, bool copied);
+	bool ApplyDust(Draw::DrawContext *draw, FramebufferManagerCommon *fbman, Draw::Framebuffer *colorCopy);
 	void RememberViewport();
 	bool PrepareWipe(Draw::DrawContext *draw, int w, int h);
 	Draw::Pipeline *wipe_ = nullptr;
@@ -249,7 +256,7 @@ private:
 	Draw::Texture *noise_ = nullptr;  // Lattice values for the snow and sand patterns.
 	Draw::Pipeline *ground_ = nullptr;  // Darkens what the live shadow map hides from the sun.
 	Draw::Pipeline *erase_ = nullptr;  // Fills a shadow map with the far depth.
-	Draw::Pipeline *blur_ = nullptr;
+	Draw::Pipeline *motion_ = nullptr;
 	Draw::SamplerState *nearest_ = nullptr;
 	Draw::SamplerState *repeat_ = nullptr;
 	Draw::Framebuffer *shadow_ = nullptr;  // One of baked_.
